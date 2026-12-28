@@ -1,0 +1,1428 @@
+diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
+index 3b1502a31..2a0a4d3b1 100644
+--- a/src/xenia/gpu/command_processor.cc
++++ b/src/xenia/gpu/command_processor.cc
+@@ -646,6 +646,8 @@ void CommandProcessor::WorkerThreadMain() {
+       // event is too high.
+       PrepareForWait();
+       OnGuestWaitBegin();
++      const uint64_t wait_start_ticks = xe::Clock::QueryHostTickCount();
++      const bool wait_held = !held_guest_signals_.empty();
+       uint32_t loop_count = 0;
+       do {
+         // If we spin around too much, revert to a "low-power" state.
+@@ -668,6 +670,7 @@ void CommandProcessor::WorkerThreadMain() {
+       } while (worker_running_ && !HasPendingFunctions() &&
+                (write_ptr_index == 0xBAADF00D ||
+                 read_ptr_index_ == write_ptr_index));
++      guest_wait_report.Add(false, wait_held, wait_start_ticks);
+       OnGuestWaitEnd();
+       ReturnFromWait();
+       if (!worker_running_ || HasPendingFunctions()) {
+@@ -878,6 +881,11 @@ bool CommandProcessor::WaitForGuestCallback(uint64_t seen,
+   });
+ }
+ 
++namespace {
++constexpr uint32_t kInterruptScratchRegisters[] = {
++    XE_GPU_REG_SCRATCH_REG0, XE_GPU_REG_SCRATCH_REG4, XE_GPU_REG_SCRATCH_REG5};
++}  // namespace
++
+ void CommandProcessor::WriteGuestFence(uint8_t* destination,
+                                        uint32_t physical_address,
+                                        uint32_t value) {
+@@ -893,6 +901,9 @@ void CommandProcessor::WriteGuestFence(uint8_t* destination,
+ void CommandProcessor::DispatchGuestInterrupt(uint32_t cpu_mask) {
+   HeldGuestSignal signal;
+   signal.value = cpu_mask;
++  for (size_t i = 0; i < std::size(signal.scratch); ++i) {
++    signal.scratch[i] = register_file_->values[kInterruptScratchRegisters[i]];
++  }
+   signal.submission =
+       std::max(TakeMemexportSignalSubmission(), GetHeldGpuWritesSubmission());
+   HoldOrPerformGuestSignal(signal);
+@@ -915,16 +926,71 @@ void CommandProcessor::HoldOrPerformGuestSignal(const HeldGuestSignal& signal) {
+   }
+ }
+ 
++bool CommandProcessor::PassFlipWait(uint32_t poll_address, uint32_t wait_info,
++                                    uint32_t ref) {
++  // What Rise of the Tomb Raider calls at the end of a frame: Direct3D counts
++  // the frames shown and tells a profiler, and the game releases a semaphore
++  // that lets it have two frames with the GPU. None of them changes anything
++  // the commands after the wait use.
++  constexpr uint32_t kFlipCallbacks[] = {0x829E7EE8, 0x829F12A8, 0x82497B90};
++  if (!pass_flip_waits.load(std::memory_order_relaxed) || ref ||
++      (wait_info & 7) != 3 || held_guest_signals_.empty()) {
++    return false;
++  }
++  const uint32_t scratch_address =
++      register_file_->values[XE_GPU_REG_SCRATCH_ADDR];
++  if ((poll_address ^ scratch_address) & 0x1FFFFFFC) {
++    return false;
++  }
++  HeldGuestSignal* last = nullptr;
++  for (HeldGuestSignal& signal : held_guest_signals_) {
++    if (!signal.destination) {
++      last = &signal;
++    }
++  }
++  if (!last || last->passed ||
++      std::find(std::begin(kFlipCallbacks), std::end(kFlipCallbacks),
++                last->scratch[1]) == std::end(kFlipCallbacks)) {
++    return false;
++  }
++  last->passed = true;
++  // As the handler leaves it.
++  xe::store<uint32_t>(memory_->TranslatePhysical(scratch_address), 0);
++  flip_waits_passed.fetch_add(1, std::memory_order_relaxed);
++  return true;
++}
++
+ void CommandProcessor::PerformGuestSignal(const HeldGuestSignal& signal) {
+   if (signal.destination) {
+     xe::store(signal.destination, signal.value);
+     return;
+   }
++  uint8_t* scratch = nullptr;
++  uint32_t later_scratch[std::size(kInterruptScratchRegisters)];
++  if (signal.passed) {
++    scratch = memory_->TranslatePhysical(
++        register_file_->values[XE_GPU_REG_SCRATCH_ADDR]);
++    for (size_t i = 0; i < std::size(later_scratch); ++i) {
++      uint8_t* word = scratch + (kInterruptScratchRegisters[i] -
++                                 XE_GPU_REG_SCRATCH_REG0) *
++                                    sizeof(uint32_t);
++      later_scratch[i] = xe::load<uint32_t>(word);
++      xe::store_and_swap<uint32_t>(word, signal.scratch[i]);
++    }
++  }
+   for (int n = 0; n < 6; n++) {
+     if (signal.value & (1 << n)) {
+       graphics_system_->DispatchInterruptCallback(1, n);
+     }
+   }
++  if (scratch) {
++    for (size_t i = 0; i < std::size(later_scratch); ++i) {
++      xe::store<uint32_t>(scratch + (kInterruptScratchRegisters[i] -
++                                     XE_GPU_REG_SCRATCH_REG0) *
++                                        sizeof(uint32_t),
++                          later_scratch[i]);
++    }
++  }
+ }
+ 
+ void CommandProcessor::PerformCompletedHeldSignals() {
+diff --git a/src/xenia/gpu/command_processor.h b/src/xenia/gpu/command_processor.h
+index 115804cde..7993dd73e 100644
+--- a/src/xenia/gpu/command_processor.h
++++ b/src/xenia/gpu/command_processor.h
+@@ -26,6 +26,7 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#include "xenia/base/clock.h"
+ #include "xenia/base/math.h"
+ #include "xenia/base/ring_buffer.h"
+ #include "xenia/gpu/frame_effects.h"
+@@ -120,6 +121,29 @@ enum class GammaRampType {
+   kPWL,
+ };
+ 
++// Time the command processor thread waited for the guest: with an empty ring
++// or at a memory or register poll, each with guest signals held back until the
++// GPU is done or without.
++struct GuestWaitReport {
++  std::atomic<uint64_t> ticks[2][2]{};
++  std::atomic<uint64_t> count[2][2]{};
++  // The last one polled.
++  std::atomic<uint32_t> poll_address{0};
++  std::atomic<uint32_t> poll_info{0};
++
++  void Add(bool poll, bool held, uint64_t start_ticks) {
++    ticks[poll][held].fetch_add(xe::Clock::QueryHostTickCount() - start_ticks,
++                                std::memory_order_relaxed);
++    count[poll][held].fetch_add(1, std::memory_order_relaxed);
++  }
++};
++inline GuestWaitReport guest_wait_report;
++
++// Whether the command processor goes on past the wait for the interrupt that
++// tells the game a frame is on the screen (PassFlipWait), and how often it did.
++inline std::atomic<bool> pass_flip_waits{true};
++inline std::atomic<uint64_t> flip_waits_passed{0};
++
+ class CommandProcessor {
+  public:
+   using ReportHandle = uint32_t;
+@@ -855,6 +879,12 @@ class CommandProcessor {
+     // In guest byte order, or the CPU mask of an interrupt.
+     uint32_t value = 0;
+     std::chrono::steady_clock::time_point held_since;
++    // For an interrupt, the scratch registers its handler finds in memory: the
++    // CPUs to interrupt, the function to call and its argument.
++    uint32_t scratch[3] = {};
++    // The commands after it were let go on, so the memory may hold the values
++    // for a later interrupt.
++    bool passed = false;
+   };
+   std::deque<HeldGuestSignal> held_guest_signals_;
+   // The latest submission a held-back signal waits for.
+@@ -863,6 +893,13 @@ class CommandProcessor {
+   // completed, otherwise holds it back behind the others.
+   void HoldOrPerformGuestSignal(const HeldGuestSignal& signal);
+   void PerformGuestSignal(const HeldGuestSignal& signal);
++  // For a memory poll that didn't match: whether it is only for the handler of
++  // the last held-back interrupt to be done, and that interrupt only tells the
++  // game that a frame is on the screen. What the game draws next may go where
++  // that frame was, which matters to a console showing it from there. Here it
++  // was copied for the screen in command order. The interrupt itself stays
++  // held back until the GPU is done.
++  bool PassFlipWait(uint32_t poll_address, uint32_t wait_info, uint32_t ref);
+   // Performs the first await_count held-back signals, waiting for the GPU, and
+   // any after them whose submission has completed or that were held for too
+   // long, awaiting those.
+diff --git a/src/xenia/gpu/metal/metal_command_processor.cc b/src/xenia/gpu/metal/metal_command_processor.cc
+index 8ee9b7eb8..97cc5fee9 100644
+--- a/src/xenia/gpu/metal/metal_command_processor.cc
++++ b/src/xenia/gpu/metal/metal_command_processor.cc
+@@ -2911,6 +2911,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
+ #if XE_PLATFORM_IOS
+   if (pass_observer_) {
+     pass_observer_->Draw(primitive_processing_result.host_draw_vertex_count);
++    pass_observer_->DrawPixelShader(pixel_shader);
+   }
+ #endif
+ 
+diff --git a/src/xenia/gpu/metal/metal_command_processor.h b/src/xenia/gpu/metal/metal_command_processor.h
+index 38b2ba519..c974dc165 100644
+--- a/src/xenia/gpu/metal/metal_command_processor.h
++++ b/src/xenia/gpu/metal/metal_command_processor.h
+@@ -92,6 +92,7 @@ class MetalCommandProcessor : public CommandProcessor,
+   void SetPassObserver(MetalPassObserver* observer) {
+     pass_observer_ = observer;
+   }
++  MetalPassObserver* pass_observer() const { return pass_observer_; }
+   bool SetPassObserverIfNone(MetalPassObserver* observer) {
+     if (pass_observer_) {
+       return false;
+diff --git a/src/xenia/gpu/metal/metal_pass_observer.h b/src/xenia/gpu/metal/metal_pass_observer.h
+index ba5b2ec8d..6d87911e5 100644
+--- a/src/xenia/gpu/metal/metal_pass_observer.h
++++ b/src/xenia/gpu/metal/metal_pass_observer.h
+@@ -11,6 +11,7 @@
+ #define XENIA_GPU_METAL_METAL_PASS_OBSERVER_H_
+ 
+ #include <cstdint>
++#include <string>
+ 
+ #include "xenia/base/platform.h"
+ 
+@@ -22,6 +23,7 @@ class RenderPassDescriptor;
+ 
+ namespace xe {
+ namespace gpu {
++class Shader;
+ namespace metal {
+ 
+ // What an encoder of work outside the draw passes is for (see
+@@ -56,6 +58,10 @@ class MetalPassObserver {
+   // After a draw call of host_vertices vertices has been recorded into the
+   // open pass.
+   virtual void Draw(uint32_t host_vertices) = 0;
++  // The pixel shader of that draw, or null.
++  virtual void DrawPixelShader(const Shader* pixel_shader) {}
++  // A texture loaded from guest memory, in words.
++  virtual void Upload(const std::string& what) {}
+   // When the pass ends; stored_targets is what MetalRenderTargetCache::EndPass
+   // returned.
+   virtual void EndPass(MTL::RenderPassDescriptor* descriptor,
+diff --git a/src/xenia/gpu/metal/metal_pipeline_cache.cc b/src/xenia/gpu/metal/metal_pipeline_cache.cc
+index 491d8a014..780df9f61 100644
+--- a/src/xenia/gpu/metal/metal_pipeline_cache.cc
++++ b/src/xenia/gpu/metal/metal_pipeline_cache.cc
+@@ -7,6 +7,7 @@
+  ******************************************************************************
+  */
+ 
++#include "xenia/gpu/metal/metal_pipeline_report.h"
+ #include "xenia/gpu/metal/metal_pipeline_cache.h"
+ 
+ #include <algorithm>
+@@ -353,21 +354,25 @@ MetalShader::MetalTranslation* MetalPipelineCache::GetOrCreateHostTranslation(
+       EnqueueShaderCompilation(translation);
+       status = ShaderCompileStatus::kPending;
+     } else {
++      const uint64_t start_ticks = xe::Clock::QueryHostTickCount();
+       status = TranslateAndCompileHostShader(
+                    translation, guest_spirv_shader_cache_->translator())
+                    ? ShaderCompileStatus::kReady
+                    : ShaderCompileStatus::kFailed;
++      pipeline_report.shader_builds.Add(start_ticks);
+       translation->set_compile_status(status);
+     }
+   }
+   if (status == ShaderCompileStatus::kPending && !allow_async) {
+     // An earlier draw that could wait for this queued it. This caller can't.
++    const uint64_t start_ticks = xe::Clock::QueryHostTickCount();
+     creation_queue_.Expedite(
+         [translation](const CompileTask& task) {
+           const auto* queued = std::get_if<ShaderCompileRequest>(&task);
+           return queued && queued->translation == translation;
+         },
+         &guest_spirv_shader_cache_->translator());
++    pipeline_report.shader_waits.Add(start_ticks);
+     status = translation->compile_status();
+   }
+   *compile_status_out = status;
+@@ -378,6 +383,9 @@ void MetalPipelineCache::NoteInexactDraw(
+     InexactDraw kind, const MetalShader::MetalTranslation* vertex_translation,
+     const MetalShader::MetalTranslation* pixel_translation) {
+   command_processor_.NoteZPDDrawInexact();
++  if (kind != InexactDraw::kPlaceholder) {
++    pipeline_report.skipped_draws.fetch_add(1, std::memory_order_relaxed);
++  }
+   // At most once a second each.
+   const int64_t now = GetSteadyTimeNs();
+   int64_t& last_log_ns = inexact_draw_last_log_ns_[size_t(kind)];
+@@ -486,6 +494,8 @@ MTL::Function* MetalPipelineCache::GetPipelineFunction(
+       description.loop_constants[pixel]);
+   set(SpirvShaderTranslator::kFetchStateFiniteMultiplyBinding,
+       description.finite_multiply_state[pixel]);
++  states[SpirvShaderTranslator::kFetchStateFiniteMultiplyBinding * 4 + 2] =
++      (description.dynamic_bools >> uint32_t(pixel)) & 1;
+   set(SpirvShaderTranslator::kFetchStateTextureScaleBinding,
+       description.texture_scale_bits[pixel]);
+   set(SpirvShaderTranslator::kFetchStateTextureDecodeBinding,
+@@ -709,6 +719,16 @@ void MetalPipelineCache::SetGeneralFiniteMultiplyState(
+     if (required & SpirvShaderTranslator::kFiniteMultiplyFloatConstants) {
+       state[1] = 1;
+     }
++    const auto& bools = request.translations[pixel]
++                            ->shader()
++                            .constant_register_map()
++                            .bool_bitmap;
++    if (std::any_of(std::begin(bools), std::end(bools),
++                    [](uint32_t bits) { return bits != 0; })) {
++      std::memset(request.description.bool_constants[pixel], 0,
++                  sizeof(request.description.bool_constants[pixel]));
++      request.description.dynamic_bools |= 1u << uint32_t(pixel);
++    }
+   }
+ }
+ 
+@@ -1013,6 +1033,12 @@ const char* MetalPipelineCache::QueueStoredPipeline(
+       return "belonging to another specialization configuration";
+     }
+   }
++  if (!description.general_exists) {
++    // From when every set of bool constants had a pipeline of its own. Many of
++    // those become the same one here, which is queued once.
++    SetGeneralFiniteMultiplyState(request);
++    request.description.general_exists = true;
++  }
+ 
+   request.pipeline_key = request.description.GetHash();
+ 
+@@ -1053,8 +1079,11 @@ void MetalPipelineCache::InitializeShaderStorage(
+   // kept across builds that leave those alone. Rebuilding them is our own
+   // translation work only; the archive below keeps the GPU binaries.
+   const NS::String* device_name = command_processor_.device_->name();
++  // The file header has the options of the config file, not those of the
++  // command line, which is where this one comes from.
+   const std::string device = fmt::format(
+-      "spirv2air device={}", device_name ? device_name->utf8String() : "");
++      "spirv2air device={}{}", device_name ? device_name->utf8String() : "",
++      cvars::precise_interpolation ? "" : " hardware interpolation");
+   shader_library_cache_.Open(title_local_root / "shader_libraries.bin", device);
+ #if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
+   // The archive outlives builds and settings: Metal finds a pipeline in it
+@@ -1167,7 +1196,8 @@ void MetalPipelineCache::UpdateThreadLimitLocked() {
+   // Whatever is waiting for the compile threads leaves the CPU to them.
+   const size_t limit = (boost_held_ || awaiting_storage_) && boost_allowed_
+                            ? cores
+-                           : std::max(cores * 3 / 4, 1u);
++                           // The recompiled game needs the cores while it runs.
++                           : std::min(std::max(cores * 3 / 4, 1u), 3u);
+   creation_queue_.SetActiveThreadLimit(limit);
+   XELOGI("Metal: {} shader/pipeline compile thread(s)", limit);
+ }
+@@ -1206,8 +1236,10 @@ void MetalPipelineCache::AwaitStorageCompiles() {
+ }
+ 
+ void MetalPipelineCache::AwaitPendingPipeline() {
++  const uint64_t start_ticks = xe::Clock::QueryHostTickCount();
+   creation_queue_.Expedite(IsPipelineTask(last_pending_pipeline_key_),
+                            &guest_spirv_shader_cache_->translator());
++  pipeline_report.pipeline_waits.Add(start_ticks);
+ }
+ 
+ SpirvShader* MetalPipelineCache::LoadShader(xenos::ShaderType shader_type,
+@@ -1486,6 +1518,7 @@ void MetalPipelineCache::PopulatePipelineCompileRequest(
+   description.fragment_fetch_states_specialized =
+       UsesFetchStateConstants(pixel_translation);
+   description.finite_multiply_enabled = true;
++  description.general_exists = true;
+   for (bool is_pixel : {false, true}) {
+     if (!description.FetchStatesSpecialized(is_pixel)) {
+       continue;
+@@ -1646,6 +1679,46 @@ MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
+     return built;
+   }
+ 
++  // Draw with the variant that is right whatever the constants and textures of
++  // the draw are, so that a change of those doesn't need a new pipeline. The
++  // one for exactly this draw is built behind the draws, once it was wanted
++  // for long enough to be worth it.
++  if (cvars::async_shader_compilation) {
++    const uint64_t exact_key = request.pipeline_key;
++    PipelineCompileRequest general_request = request;
++    SetGeneralFiniteMultiplyState(general_request);
++    general_request.pipeline_key = general_request.description.GetHash();
++    if (general_request.pipeline_key != exact_key) {
++      VariantUse& use = variant_uses_[exact_key];
++      // Built by an earlier draw.
++      if (use.general && (use.frames >= kVariantFrames ||
++                          use.last_frame == cp.frame_current_)) {
++        return use.general;
++      }
++      if (use.frames < kVariantFrames && use.last_frame != cp.frame_current_) {
++        use.last_frame = cp.frame_current_;
++        if (++use.frames == kVariantFrames) {
++          pipeline_report.specialized.fetch_add(1, std::memory_order_relaxed);
++          AcquirePipelineState(request, PipelineUse::kBackground, nullptr);
++        }
++      }
++      // One stored by an earlier run, less what the draws have proven.
++      if (request.description.finite_multiply_state[0][1] & ~UINT32_C(1)) {
++        request.description.finite_multiply_state[0][1] &= 1;
++        if (MTL::RenderPipelineState* built =
++                FindBuiltPipelineState(request.description.GetHash())) {
++          return built;
++        }
++      }
++      if (MTL::RenderPipelineState* general =
++              FindBuiltPipelineState(general_request.pipeline_key)) {
++        use.general = general;
++        return general;
++      }
++    }
++    return AcquirePipelineState(general_request, PipelineUse::kDraw,
++                                compile_status_out);
++  }
+   if (request.description.finite_multiply_state[0][1] & ~UINT32_C(1)) {
+     // A pipeline for what the draws of the vertex shader have proven. It's
+     // never waited for: built behind the draws, and until it's there the draw
+@@ -1690,10 +1763,83 @@ bool MetalPipelineCache::BuildPipelineForPass(
+       regs, MetalRenderTargetCache::PassFormats(textures), request);
+   // The one for what the draws have proven is never waited for.
+   request.description.finite_multiply_state[0][1] &= 1;
++  if (cvars::async_shader_compilation) {
++    SetGeneralFiniteMultiplyState(request);
++  }
+   request.pipeline_key = request.description.GetHash();
+   return AcquirePipelineState(request, PipelineUse::kBackground, nullptr);
+ }
+ 
++void MetalPipelineCache::NotePipelineParts(
++    const PipelineDescription& description) {
++  auto note = [](std::unordered_set<uint64_t>& seen, uint64_t hash,
++                 std::atomic<uint64_t>& count) {
++    seen.insert(hash);
++    count.store(seen.size(), std::memory_order_relaxed);
++  };
++  pipeline_report.pipelines.store(pipelines_.size(), std::memory_order_relaxed);
++  if (!description.pixel_shader_hash) {
++    pipeline_report.depth_only.fetch_add(1, std::memory_order_relaxed);
++  }
++  const uint64_t shaders[2] = {description.vertex_shader_hash,
++                               description.pixel_shader_hash};
++  note(shader_pairs_, XXH3_64bits(shaders, sizeof(shaders)),
++       pipeline_report.shader_pairs);
++  for (size_t part = 0; part < PipelineReport::kPartCount; ++part) {
++    PipelineDescription rest = description;
++    switch (PipelineReport::Part(part)) {
++      case PipelineReport::kModifications:
++        rest.vertex_shader_modification = 0;
++        rest.pixel_shader_modification = 0;
++        break;
++      case PipelineReport::kFormats:
++        std::memset(rest.color_formats, 0, sizeof(rest.color_formats));
++        rest.depth_format = 0;
++        rest.stencil_format = 0;
++        rest.sample_count = 0;
++        break;
++      case PipelineReport::kBlending:
++        std::memset(rest.blendcontrol, 0, sizeof(rest.blendcontrol));
++        rest.normalized_color_mask = 0;
++        rest.shader_blend_mask = 0;
++        break;
++      case PipelineReport::kFiniteTextures:
++        rest.finite_multiply_state[0][0] = 0;
++        rest.finite_multiply_state[1][0] = 0;
++        break;
++      case PipelineReport::kFiniteConstants:
++        rest.finite_multiply_state[0][1] &= ~UINT32_C(1);
++        rest.finite_multiply_state[1][1] &= ~UINT32_C(1);
++        break;
++      case PipelineReport::kProven:
++        rest.finite_multiply_state[0][1] &= 1;
++        break;
++      case PipelineReport::kEndians:
++        std::memset(rest.vertex_fetch_endians, 0,
++                    sizeof(rest.vertex_fetch_endians));
++        break;
++      case PipelineReport::kBools:
++        std::memset(rest.bool_constants, 0, sizeof(rest.bool_constants));
++        rest.dynamic_bools = 0;
++        break;
++      case PipelineReport::kLoops:
++        std::memset(rest.loop_constants, 0, sizeof(rest.loop_constants));
++        break;
++      case PipelineReport::kTextureScale:
++        std::memset(rest.texture_scale_bits, 0,
++                    sizeof(rest.texture_scale_bits));
++        break;
++      case PipelineReport::kTextureDecode:
++        std::memset(rest.texture_decode_bits, 0,
++                    sizeof(rest.texture_decode_bits));
++        break;
++      default:
++        break;
++    }
++    note(without_part_[part], rest.GetHash(), pipeline_report.without[part]);
++  }
++}
++
+ MTL::RenderPipelineState* MetalPipelineCache::AcquirePipelineState(
+     const PipelineCompileRequest& request, PipelineUse use,
+     PipelineCompileStatus* compile_status_out) {
+@@ -1701,7 +1847,7 @@ MTL::RenderPipelineState* MetalPipelineCache::AcquirePipelineState(
+   const bool draw = use == PipelineUse::kDraw;
+   const bool allow_async =
+       use == PipelineUse::kStorage ||
+-      (cvars::async_shader_compilation && (!draw || request.translations[1]));
++      cvars::async_shader_compilation;
+   const CompilePriority priority =
+       request.translations[1]
+           ? (draw ? kPriorityDraw : kPriorityStored)
+@@ -1710,6 +1856,7 @@ MTL::RenderPipelineState* MetalPipelineCache::AcquirePipelineState(
+   std::unique_lock<std::mutex> lock(async_compile_mutex_);
+   PipelineEntry& entry = pipelines_[key];
+   if (entry.status == PipelineCompileStatus::kNotQueued) {
++    NotePipelineParts(request.description);
+     if (use != PipelineUse::kStorage && storage_writer_.is_active() &&
+         // This synthetic fragment has no guest microcode to reconstruct at
+         // cache warm-up. Keep its PSO in memory and rebuild it on demand.
+@@ -1738,8 +1885,10 @@ MTL::RenderPipelineState* MetalPipelineCache::AcquirePipelineState(
+       creation_queue_.PushUnordered(request, priority);
+     } else {
+       lock.unlock();
++      const uint64_t start_ticks = xe::Clock::QueryHostTickCount();
+       NS::SharedPtr<MTL::RenderPipelineState> pipeline =
+           CreatePipelineState(request);
++      pipeline_report.pipeline_builds.Add(start_ticks);
+       lock.lock();
+       entry.status = pipeline ? PipelineCompileStatus::kReady
+                               : PipelineCompileStatus::kFailed;
+@@ -1749,8 +1898,10 @@ MTL::RenderPipelineState* MetalPipelineCache::AcquirePipelineState(
+     if (!allow_async) {
+       // Most likely queued by the storage load, behind the rest of the rebuild.
+       lock.unlock();
++      const uint64_t start_ticks = xe::Clock::QueryHostTickCount();
+       creation_queue_.Expedite(IsPipelineTask(key),
+                                &guest_spirv_shader_cache_->translator());
++      pipeline_report.pipeline_waits.Add(start_ticks);
+       lock.lock();
+     } else if (entry.priority < priority) {
+       entry.priority = priority;
+diff --git a/src/xenia/gpu/metal/metal_pipeline_cache.h b/src/xenia/gpu/metal/metal_pipeline_cache.h
+index 41cd96581..4d32d634d 100644
+--- a/src/xenia/gpu/metal/metal_pipeline_cache.h
++++ b/src/xenia/gpu/metal/metal_pipeline_cache.h
+@@ -19,6 +19,7 @@
+ #include <mutex>
+ #include <set>
+ #include <unordered_map>
++#include <unordered_set>
+ #include <utility>
+ #include <variant>
+ #include <vector>
+@@ -27,6 +28,7 @@
+ #include "xenia/base/platform.h"
+ #include "xenia/gpu/guest_spirv_shader_cache.h"
+ #include "xenia/gpu/memexport_format_profile.h"
++#include "xenia/gpu/metal/metal_pipeline_report.h"
+ #include "xenia/gpu/metal/metal_command_processor.h"
+ #include "xenia/gpu/metal/metal_pipeline_archive.h"
+ #include "xenia/gpu/metal/metal_shader.h"
+@@ -109,7 +111,13 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
+     // Set when a stage has finite multiply requirements: they come from the
+     // one-sided analysis.
+     uint32_t finite_multiply_one_sided : 1;
+-    uint32_t padding : 16;  // 32
++    // For vertex and pixel, whether the shader reads its bool constants from
++    // the draw's buffer, with bool_constants zeroed.
++    uint32_t dynamic_bools : 2;
++    // Set since there are pipelines for any bool constants. One stored without
++    // it stands for the general pipeline of its shaders.
++    uint32_t general_exists : 1;
++    uint32_t padding : 13;  // 32
+ 
+     // Increment when the layout or its meaning changes.
+     static constexpr uint32_t kVersion = 0x20261110;
+@@ -414,6 +422,23 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
+   };
+   std::unordered_map<uint64_t, PipelineEntry> pipelines_;
+ 
++  // For pipeline_report, under async_compile_mutex_.
++  void NotePipelineParts(const PipelineDescription& description);
++  std::unordered_set<uint64_t> shader_pairs_;
++  std::array<std::unordered_set<uint64_t>, PipelineReport::kPartCount>
++      without_part_;
++
++  // In how many frames a draw would have used a pipeline made for exactly its
++  // constants and textures. Command thread only.
++  struct VariantUse {
++    uint64_t last_frame = UINT64_MAX;
++    uint32_t frames = 0;
++    // The pipeline for any constants and textures, once built.
++    MTL::RenderPipelineState* general = nullptr;
++  };
++  static constexpr uint32_t kVariantFrames = 300;
++  std::unordered_map<uint64_t, VariantUse> variant_uses_;
++
+   // The last GetOrCreatePipelineState that found a built pipeline through the
+   // plain lookup, with an open pass, and what it was made of. Command thread
+   // only.
+diff --git a/src/xenia/gpu/metal/metal_pipeline_report.h b/src/xenia/gpu/metal/metal_pipeline_report.h
+new file mode 100644
+index 000000000..1c8c652e1
+--- /dev/null
++++ b/src/xenia/gpu/metal/metal_pipeline_report.h
+@@ -0,0 +1,76 @@
++// What the pipelines are made of, and what the draws waited for, for the log.
++
++#ifndef XENIA_GPU_METAL_METAL_PIPELINE_REPORT_H_
++#define XENIA_GPU_METAL_METAL_PIPELINE_REPORT_H_
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++
++#include "xenia/base/clock.h"
++
++namespace xe {
++namespace gpu {
++namespace metal {
++
++struct PipelineReport {
++  // Work the command processor thread did or waited for itself, in the middle
++  // of a frame.
++  struct Wait {
++    std::atomic<uint64_t> count{0};
++    std::atomic<uint64_t> ticks{0};
++    // Since the last report, which resets it.
++    std::atomic<uint64_t> longest_ticks{0};
++
++    void Add(uint64_t start_ticks) {
++      const uint64_t elapsed = Clock::QueryHostTickCount() - start_ticks;
++      count.fetch_add(1, std::memory_order_relaxed);
++      ticks.fetch_add(elapsed, std::memory_order_relaxed);
++      if (elapsed > longest_ticks.load(std::memory_order_relaxed)) {
++        longest_ticks.store(elapsed, std::memory_order_relaxed);
++      }
++    }
++  };
++  Wait shader_builds;
++  Wait shader_waits;
++  Wait pipeline_builds;
++  Wait pipeline_waits;
++
++  // Pipelines asked for, and how many there would be if they didn't differ by
++  // one part of the description.
++  enum Part : size_t {
++    kModifications,
++    kFormats,
++    kBlending,
++    kFiniteTextures,
++    kFiniteConstants,
++    kProven,
++    kEndians,
++    kBools,
++    kLoops,
++    kTextureScale,
++    kTextureDecode,
++    kPartCount,
++  };
++  static constexpr const char* kPartNames[kPartCount] = {
++      "modifications", "formats", "blending", "finite textures",
++      "finite constants", "proven", "endians", "bools", "loops",
++      "texture scale", "texture decode"};
++  std::atomic<uint64_t> pipelines{0};
++  std::atomic<uint64_t> shader_pairs{0};
++  std::atomic<uint64_t> depth_only{0};
++  std::atomic<uint64_t> without[kPartCount]{};
++
++  // Draws skipped because a pipeline or vertex shader wasn't ready.
++  std::atomic<uint64_t> skipped_draws{0};
++  // Specialized pipelines asked for once drawn with for long enough.
++  std::atomic<uint64_t> specialized{0};
++};
++
++inline PipelineReport pipeline_report;
++
++}  // namespace metal
++}  // namespace gpu
++}  // namespace xe
++
++#endif  // XENIA_GPU_METAL_METAL_PIPELINE_REPORT_H_
+diff --git a/src/xenia/gpu/metal/metal_texture_cache.cc b/src/xenia/gpu/metal/metal_texture_cache.cc
+index ee7783aa7..aab9ff8fd 100644
+--- a/src/xenia/gpu/metal/metal_texture_cache.cc
++++ b/src/xenia/gpu/metal/metal_texture_cache.cc
+@@ -19,6 +19,7 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#include "third_party/fmt/include/fmt/format.h"
+ #include "xenia/base/assert.h"
+ #include "xenia/base/autorelease_pool_mac.h"
+ #include "xenia/base/bit_stream.h"
+@@ -1268,6 +1269,18 @@ bool MetalTextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
+     metal_texture.used_submission_ = current_submission;
+   }
+ 
++#if XE_PLATFORM_IOS
++  if (MetalPassObserver* const observer = command_processor_->pass_observer()) {
++    observer->Upload(fmt::format(
++        "{}x{}x{} {} {:08X}{}{}{}{}", width, height, depth * array_size,
++        FormatInfo::GetName(key.format), load_base ? parts[0].guest_address
++                                     : parts[1].guest_address,
++        load_base ? " base" : "", load_mips ? " mips" : "",
++        reads_gpu_memory ? " gpu" : "",
++        direct_view ? " direct" : ""));
++  }
++#endif
++
+   ScopedAutoreleasePool autorelease_pool;
+   const uint32_t group_width_log2 =
+       load_shader_info.GetGuestXBlocksPerGroupLog2();
+diff --git a/src/xenia/gpu/pm4_command_processor_implement.h b/src/xenia/gpu/pm4_command_processor_implement.h
+index 485331544..14634b407 100644
+--- a/src/xenia/gpu/pm4_command_processor_implement.h
++++ b/src/xenia/gpu/pm4_command_processor_implement.h
+@@ -1049,6 +1049,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+   }
+   bool submitted_memory_producers = false;
+   bool waiting = false;
++  uint64_t wait_start_ticks = 0;
++  bool wait_held = false;
+   uint32_t polls = 0;
+ 
+   bool poll_woken = false;
+@@ -1085,6 +1087,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+       }
+     }
+     matched = MatchValueAndRef(value & mask, ref, wait_info);
++    if (!matched && is_memory &&
++        COMMAND_PROCESSOR::PassFlipWait(poll_reg_addr, wait_info, ref)) {
++      matched = true;
++    }
+     if (matched) {
+       if (is_memory && wait >= 0x100 && poll_iters) {
+         poll_wake_misses_ = poll_woken ? 0 : poll_wake_misses_ + 1;
+@@ -1096,6 +1102,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+     if (!matched) {
+       if (!waiting) {
+         waiting = true;
++        wait_start_ticks = xe::Clock::QueryHostTickCount();
++        wait_held = !held_guest_signals_.empty();
+         OnGuestWaitBegin();
+       }
+       // The guest may be waiting for a held-back signal before it writes what
+@@ -1176,6 +1184,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+     }
+   } while (!matched);
+   if (waiting) {
++    guest_wait_report.Add(true, wait_held, wait_start_ticks);
++    guest_wait_report.poll_address.store(poll_reg_addr,
++                                         std::memory_order_relaxed);
++    guest_wait_report.poll_info.store(wait_info, std::memory_order_relaxed);
+     OnGuestWaitEnd();
+   }
+ 
+diff --git a/src/xenia/gpu/shared_memory.cc b/src/xenia/gpu/shared_memory.cc
+index 95beffdf9..e5d4d265e 100644
+--- a/src/xenia/gpu/shared_memory.cc
++++ b/src/xenia/gpu/shared_memory.cc
+@@ -442,6 +442,27 @@ uint64_t SharedMemory::HashGuestRange(uint32_t start, uint32_t length) const {
+   return XXH3_64bits(memory_.TranslatePhysical<const uint8_t*>(start), length);
+ }
+ 
++uint64_t SharedMemory::HashGuestRanges(
++    uint32_t start, uint32_t length,
++    const std::vector<std::pair<uint32_t, uint32_t>>& parts) const {
++  if (buffer_is_guest_memory_) {
++    OnGuestMemoryRead(start, length);
++  }
++  if (!length || start >= kBufferSize) {
++    return 0;
++  }
++  length = std::min(length, kBufferSize - start);
++  const uint8_t* data = memory_.TranslatePhysical<const uint8_t*>(start);
++  uint64_t hash = 0;
++  for (const auto& [offset, size] : parts) {
++    if (offset < length) {
++      hash = XXH3_64bits_withSeed(data + offset,
++                                  std::min(size, length - offset), hash);
++    }
++  }
++  return hash;
++}
++
+ bool SharedMemory::RequestRangeForGpuRead(uint32_t start, uint32_t length) {
+   if (buffer_is_guest_memory_ && !IsTraceOpen()) {
+     OnGuestMemoryRead(start, length);
+diff --git a/src/xenia/gpu/shared_memory.h b/src/xenia/gpu/shared_memory.h
+index 860bf3c29..8c186ba16 100644
+--- a/src/xenia/gpu/shared_memory.h
++++ b/src/xenia/gpu/shared_memory.h
+@@ -93,6 +93,11 @@ class SharedMemory {
+   bool RequestRangeForGpuRead(uint32_t start, uint32_t length);
+   // XXH3 of the guest memory behind a range, as the CPU sees it now.
+   uint64_t HashGuestRange(uint32_t start, uint32_t length) const;
++  // Of parts of a range only: offsets from its start, and lengths. Parts
++  // outside the range don't count.
++  uint64_t HashGuestRanges(
++      uint32_t start, uint32_t length,
++      const std::vector<std::pair<uint32_t, uint32_t>>& parts) const;
+   // Returns whether every page in the range is currently valid in the host GPU
+   // memory copy, and with cpu_data_only, also that none of them holds data
+   // written by the GPU. Hold the global critical region if relying on this for
+diff --git a/src/xenia/gpu/spirv_shader_translator.cc b/src/xenia/gpu/spirv_shader_translator.cc
+index a8e26f613..b9bfe4068 100644
+--- a/src/xenia/gpu/spirv_shader_translator.cc
++++ b/src/xenia/gpu/spirv_shader_translator.cc
+@@ -799,6 +799,8 @@ void SpirvShaderTranslator::StartTranslation() {
+       if (constants.bool_bitmap[i]) {
+         fetch_state_bindings |= UINT64_C(1)
+                                 << (kFetchStateBoolConstantsBinding + (i >> 2));
++        // Whether they are read from the buffer instead (LoadBoolConstant).
++        fetch_state_bindings |= UINT64_C(1) << kFetchStateFiniteMultiplyBinding;
+       }
+     }
+     uint32_t loops = constants.loop_bitmap;
+@@ -4739,10 +4741,7 @@ spv::Id SpirvShaderTranslator::LoadBoolConstant(uint32_t bool_constant_index) {
+   spv::Id bool_constants_specialized =
+       main_fetch_state_[kFetchStateBoolConstantsBinding +
+                         (bool_constant_index >> 7)];
+-  if (bool_constants_specialized != spv::NoResult) {
+-    bool_constant_scalar = builder_->createCompositeExtract(
+-        bool_constants_specialized, type_uint_, (bool_constant_index >> 5) & 3);
+-  } else {
++  {
+     id_vector_temp_.clear();
+     // Bool constants (member 0).
+     id_vector_temp_.push_back(const_int_0_);
+@@ -4758,6 +4757,22 @@ spv::Id SpirvShaderTranslator::LoadBoolConstant(uint32_t bool_constant_index) {
+                                  uniform_bool_loop_constants_, id_vector_temp_),
+                              spv::NoPrecision);
+   }
++  if (bool_constants_specialized != spv::NoResult) {
++    // Compiled in, unless z of the finite multiply state says that one shader
++    // is for every set of them. That is compiled in too, so one side of the
++    // selection goes away.
++    bool_constant_scalar = builder_->createTriOp(
++        spv::OpSelect, type_uint_,
++        builder_->createBinOp(
++            spv::OpINotEqual, type_bool_,
++            builder_->createCompositeExtract(
++                main_fetch_state_[kFetchStateFiniteMultiplyBinding], type_uint_,
++                2),
++            const_uint_0_),
++        bool_constant_scalar,
++        builder_->createCompositeExtract(bool_constants_specialized, type_uint_,
++                                         (bool_constant_index >> 5) & 3));
++  }
+   return builder_->createBinOp(
+       spv::OpINotEqual, type_bool_,
+       builder_->createBinOp(spv::OpBitwiseAnd, type_uint_, bool_constant_scalar,
+diff --git a/src/xenia/gpu/texture_cache.cc b/src/xenia/gpu/texture_cache.cc
+index 07a78bc6c..dc101372c 100644
+--- a/src/xenia/gpu/texture_cache.cc
++++ b/src/xenia/gpu/texture_cache.cc
+@@ -1046,11 +1046,28 @@ void TextureCache::SkipUnchangedGuestData(Texture& texture, bool& load_base,
+     if (!cpu_data) {
+       continue;
+     }
+-    const uint64_t hash = shared_memory().HashGuestRange(address, length);
++    const auto get_hash = [&] {
++      return loaded.used.empty() ? shared_memory().HashGuestRange(address,
++                                                                  length)
++                                 : shared_memory().HashGuestRanges(
++                                       address, length, loaded.used);
++    };
++    uint64_t hash = get_hash();
++    texture_check_report.checked.fetch_add(1, std::memory_order_relaxed);
+     if (hash_valid && loaded.hash == hash) {
+       load = false;
++      if (!loaded.used.empty()) {
++        texture_check_report.same_used.fetch_add(1, std::memory_order_relaxed);
++      }
++      texture_check_report.same.fetch_add(1, std::memory_order_relaxed);
+       continue;
+     }
++    if (hash_valid && ++loaded.changed_count == 2) {
++      loaded.used = GetUsedGuestData(texture, part != 0);
++      if (!loaded.used.empty()) {
++        hash = get_hash();
++      }
++    }
+     // The part has no watch while it is outdated, so nothing else accesses
+     // this until MakeUpToDateAndWatch.
+     loaded.hash = hash;
+@@ -1058,6 +1075,71 @@ void TextureCache::SkipUnchangedGuestData(Texture& texture, bool& load_base,
+   }
+ }
+ 
++std::vector<std::pair<uint32_t, uint32_t>> TextureCache::GetUsedGuestData(
++    const Texture& texture, bool mips) {
++  std::vector<std::pair<uint32_t, uint32_t>> used;
++  const TextureKey& key = texture.key();
++  const texture_util::TextureGuestLayout& layout = texture.guest_layout();
++  const FormatInfo* const format_info = FormatInfo::Get(key.format);
++  const uint32_t bytes_per_block = format_info->bytes_per_block();
++  constexpr uint32_t kMaxLength = UINT32_C(1) << 20;
++  const uint32_t length =
++      mips ? texture.GetGuestMipsSize() : texture.GetGuestBaseSize();
++  if (!key.tiled || key.dimension != xenos::DataDimension::k2DOrStacked ||
++      key.GetDepthOrArraySize() != 1 || texture.force_load_3d_tiling() ||
++      key.scaled_resolve || !xe::is_pow2(bytes_per_block) ||
++      length > kMaxLength || (mips && !key.mip_max_level)) {
++    return used;
++  }
++  const uint32_t bytes_per_block_log2 = xe::log2_floor(bytes_per_block);
++  const uint32_t width = key.GetWidth(), height = key.GetHeight();
++  std::vector<uint32_t> blocks;
++  const uint32_t level_last = mips ? key.mip_max_level : 0;
++  for (uint32_t level = mips ? 1 : 0; level <= level_last; ++level) {
++    // Levels from the packed one on share its storage.
++    const uint32_t stored = std::min(level, layout.packed_level);
++    const texture_util::TextureGuestLayout::Level& guest =
++        mips ? layout.mips[stored] : layout.base;
++    if (!guest.level_data_extent_bytes) {
++      continue;
++    }
++    const uint32_t offset = mips ? layout.mip_offsets_bytes[stored] : 0;
++    const uint32_t pitch = guest.row_pitch_bytes / bytes_per_block;
++    uint32_t x_blocks = 0, y_blocks = 0, z = 0;
++    if (level >= layout.packed_level) {
++      texture_util::GetPackedMipOffset(width, height, 1, key.format, level,
++                                       x_blocks, y_blocks, z);
++    }
++    const uint32_t level_x =
++        (std::max(width >> level, uint32_t(1)) + format_info->block_width - 1) /
++        format_info->block_width;
++    const uint32_t level_y = (std::max(height >> level, uint32_t(1)) +
++                              format_info->block_height - 1) /
++                             format_info->block_height;
++    for (uint32_t y = 0; y < level_y; ++y) {
++      for (uint32_t x = 0; x < level_x; ++x) {
++        blocks.push_back(offset + uint32_t(texture_util::GetTiledOffset2D(
++                                      int32_t(x_blocks + x),
++                                      int32_t(y_blocks + y), pitch,
++                                      bytes_per_block_log2)));
++      }
++    }
++  }
++  std::sort(blocks.begin(), blocks.end());
++  for (uint32_t block : blocks) {
++    if (block + bytes_per_block > xe::align(length, UINT32_C(16))) {
++      // Not where the layout says the data ends.
++      return {};
++    }
++    if (!used.empty() && used.back().first + used.back().second >= block) {
++      used.back().second = block + bytes_per_block - used.back().first;
++    } else {
++      used.emplace_back(block, bytes_per_block);
++    }
++  }
++  return used;
++}
++
+ void TextureCache::LoadFailedForUnchangedSkip(Texture& texture, bool load_base,
+                                               bool load_mips) {
+   auto global_lock = global_critical_region_.Acquire();
+diff --git a/src/xenia/gpu/texture_cache.h b/src/xenia/gpu/texture_cache.h
+index 2f6c5db17..0f3fe6294 100644
+--- a/src/xenia/gpu/texture_cache.h
++++ b/src/xenia/gpu/texture_cache.h
+@@ -18,6 +18,8 @@
+ #include <memory>
+ #include <type_traits>
+ #include <unordered_map>
++#include <utility>
++#include <vector>
+ 
+ #include "xenia/base/assert.h"
+ #include "xenia/base/hash.h"
+@@ -31,6 +33,15 @@
+ namespace xe {
+ namespace gpu {
+ 
++// Texture parts checked after a guest write, those of them that hadn't
++// changed, and those where only bytes that no level uses had.
++struct TextureCheckReport {
++  std::atomic<uint64_t> checked{0};
++  std::atomic<uint64_t> same{0};
++  std::atomic<uint64_t> same_used{0};
++};
++inline TextureCheckReport texture_check_report;
++
+ // Manages host copies of guest textures, performing untiling, format and endian
+ // conversion of textures stored in the shared memory, and also handling
+ // invalidation.
+@@ -298,6 +309,12 @@ class TextureCache {
+       // memory, 0 if they were copied before. An invalidation before it
+       // completes means that the load may have read other bytes.
+       uint64_t read_submission = 0;
++      // The bytes that make it into the host texture, as offsets from the
++      // address of the part and lengths, once a load has found the part
++      // changed twice; empty if unknown or all of them. Titles keep data of
++      // their own in what the levels of a texture leave unused.
++      std::vector<std::pair<uint32_t, uint32_t>> used;
++      uint32_t changed_count = 0;
+     };
+     LoadedGuestData loaded_guest_data[2];
+ 
+@@ -802,6 +819,9 @@ class TextureCache {
+                               bool& load_mips);
+   void LoadFailedForUnchangedSkip(Texture& texture, bool load_base,
+                                   bool load_mips);
++  // The bytes of a texture part that its host texture is made of, or empty.
++  static std::vector<std::pair<uint32_t, uint32_t>> GetUsedGuestData(
++      const Texture& texture, bool mips);
+   // Whether the implementation sets Texture::LoadedGuestData::read_submission
+   // of the parts it loads and overrides GetCompletedSubmission.
+   bool TracksLoadCompletion() const { return tracks_load_completion_; }
+diff --git a/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.cc b/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.cc
+index efd2edddb..0e775a65b 100644
+--- a/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.cc
++++ b/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.cc
+@@ -19,19 +19,16 @@
+ #include "xenia/base/cvar.h"
+ #include "xenia/base/filesystem.h"
+ #include "xenia/base/logging.h"
+-#include "xenia/emulator.h"
+ #include "xenia/gpu/gpu_flags.h"
+ #include "xenia/gpu/graphics_system.h"
++#include "xenia/gpu/shader.h"
+ #include "xenia/gpu/metal/metal_command_processor.h"
+-#include "xenia/kernel/kernel_state.h"
+-#include "xenia/patcher/patcher.h"
+ #include "xenia/ui/ios/gpu_lab/metal_pass_formats.h"
+-#include "xenia/ui/ios/shared/ios_session_cpu.h"
+ #include "xenia/ui/metal/metal_presenter.h"
+ 
+ // Transient: the app that offers them sets them per launch, and a config file
+ // never keeps them on.
+-DEFINE_CVar(metal_pass_metrics_interval, 0,
++DEFINE_CVar(metal_pass_metrics_interval, 20,
+             "Seconds between frames whose draw passes are timed and written to "
+             "metal_pass_metrics_file: render target shapes, load and store "
+             "actions, draw counts and GPU time, never frame content. 0 times "
+@@ -118,8 +115,7 @@ MetalPassMetrics::Events MetalPassMetrics::CountEvents(const PassStats& s) {
+ 
+ std::unique_ptr<MetalPassObserver> MetalPassMetrics::Make(
+     MetalCommandProcessor& command_processor, uint32_t title_id) {
+-  if (cvars::metal_pass_metrics_interval <= 0 ||
+-      cvars::metal_pass_metrics_file.empty()) {
++  if (cvars::metal_pass_metrics_interval <= 0) {
+     return nullptr;
+   }
+   return std::make_unique<MetalPassMetrics>(
+@@ -135,7 +131,7 @@ MetalPassMetrics::MetalPassMetrics(MetalCommandProcessor& command_processor,
+     : command_processor_(command_processor),
+       device_(device),
+       title_id_(title_id),
+-      cpu_backend_(xe::ui::CurrentSessionCPUName()),
++      cpu_backend_(""),
+       file_(std::move(file)),
+       interval_(interval) {
+   // The first frame is timed after one interval, past loading.
+@@ -248,6 +244,7 @@ void MetalPassMetrics::Start() {
+   frames_.clear();
+   passes_.clear();
+   works_.clear();
++  uploads_.clear();
+   samples_used_ = 0;
+   MetalRenderTargetCache* cache = command_processor_.render_target_cache();
+   events_at_start_ = cache ? CountEvents(cache->pass_stats()) : Events{};
+@@ -292,63 +289,7 @@ void MetalPassMetrics::AddEvents() {
+   events_at_start_ = now;
+ }
+ 
+-std::string MetalPassMetrics::Settings() {
+-  fmt::memory_buffer out;
+-  auto it = std::back_inserter(out);
+-  GraphicsSystem* graphics_system = command_processor_.graphics_system();
+-  // The guest's frame buffer: the console's size, or larger with a patch.
+-  fmt::format_to(it, "{{\"guest\":[{},{}]",
+-                 command_processor_.last_swap_width(),
+-                 command_processor_.last_swap_height());
+-  kernel::KernelState* kernel_state =
+-      graphics_system ? graphics_system->kernel_state() : nullptr;
+-  patcher::Patcher* patcher = kernel_state && kernel_state->emulator()
+-                                  ? kernel_state->emulator()->patcher()
+-                                  : nullptr;
+-  if (patcher) {
+-    // Fill Screen: the shape the game draws at, and the picture size.
+-    if (patcher->HasFillPatches() && graphics_system) {
+-      auto [x, y] = graphics_system->GetScaledAspectRatio();
+-      static constexpr const char* kSizes[] = {"high", "medium", "original"};
+-      fmt::format_to(it, ",\"fill\":{:.2f},\"size\":\"{}\"",
+-                     y ? double(x) / y : 0.0,
+-                     kSizes[size_t(patcher->PictureSize())]);
+-    }
+-    fmt::format_to(it, ",\"xedram\":{},\"patches\":[",
+-                   patcher->UsesExtendedEdram() ? 1 : 0);
+-    // Applied patches from the app's own files by name; users' own aren't sent.
+-    std::vector<std::string> names;
+-    auto plain = [](char c) {
+-      return uint8_t(c) >= 0x20 && c != '"' && c != '\\';
+-    };
+-    for (const patcher::PatchApplyState& state : patcher->PatchStates()) {
+-      const std::string& name = state.patch_name;
+-      if (state.status == patcher::PatchStatus::kApplied && state.bundled &&
+-          names.size() < 8 && !name.empty() &&
+-          std::ranges::all_of(name, plain) &&
+-          std::ranges::find(names, name) == names.end()) {
+-        fmt::format_to(it, "{}\"{}\"", names.empty() ? "" : ",", name);
+-        names.push_back(name);
+-      }
+-    }
+-    fmt::format_to(it, "]");
+-  }
+-  // How the picture is shown: MetalFX, its size on the screen, HDR.
+-  if (auto* presenter = graphics_system
+-                            ? static_cast<ui::metal::MetalPresenter*>(
+-                                  graphics_system->presenter())
+-                            : nullptr) {
+-    uint32_t width = 0, height = 0;
+-    presenter->GetDrawnSize(width, height);
+-    fmt::format_to(it, ",\"mfx\":{},\"out\":[{},{}],\"hdr\":{}",
+-                   ui::metal::MetalPresenter::IsMetalFXOn() ? 1 : 0, width,
+-                   height, presenter->IsHdrOn() ? 1 : 0);
+-  }
+-  // The frame rate limit (0 none); whether guest vblanks keep the console's.
+-  fmt::format_to(it, ",\"fpsLimit\":{},\"vblank\":{}}}", cvars::framerate_limit,
+-                 IsGuestDisplayRefreshCapped() ? 1 : 0);
+-  return fmt::to_string(out);
+-}
++std::string MetalPassMetrics::Settings() { return {}; }
+ 
+ void MetalPassMetrics::BeginPass(MTL::RenderPassDescriptor* descriptor) {
+   // What happened since the previous pass began is that pass's.
+@@ -404,6 +345,31 @@ void MetalPassMetrics::Draw(uint32_t host_vertices) {
+   }
+ }
+ 
++void MetalPassMetrics::DrawPixelShader(const Shader* pixel_shader) {
++  constexpr size_t kMaxShaders = 6;
++  if (!FrameHasPass() || !pixel_shader) {
++    return;
++  }
++  auto& shaders = passes_.back().pixel_shaders;
++  if (shaders.size() < kMaxShaders &&
++      std::find(shaders.begin(), shaders.end(), pixel_shader) ==
++          shaders.end()) {
++    shaders.push_back(pixel_shader);
++  }
++}
++
++void MetalPassMetrics::Upload(const std::string& what) {
++  if (frames_.size() == 1) {
++    // The upload encoder it goes into, from 0, as in the longest work.
++    uploads_.push_back(fmt::format(
++        "{}: {}", std::count_if(works_.begin(), works_.end(),
++                                [](const Work& work) {
++                                  return work.kind == MetalWork::kUpload;
++                                }),
++        what));
++  }
++}
++
+ void MetalPassMetrics::EndPass(MTL::RenderPassDescriptor* descriptor,
+                                uint32_t stored_targets) {
+   if (!FrameHasPass()) {
+@@ -525,6 +491,7 @@ uint32_t MetalPassMetrics::Write() {
+     std::array<std::pair<double, uint32_t>, size_t(MetalWork::kCount)> work{};
+   };
+   std::vector<FrameTimes> frame_times;
++  std::vector<std::pair<double, size_t>> longest_work;  // of the first frame
+   for (size_t f = 0; f < frames_.size(); ++f) {
+     const Frame& frame = frames_[f];
+     std::vector<std::pair<uint64_t, uint64_t>> busy;
+@@ -610,6 +577,9 @@ uint32_t MetalPassMetrics::Write() {
+         passes_[s.item].ms = ms;
+       } else {
+         auto& work = out.work[size_t(works_[s.item - passes_.size()].kind)];
++        if (!f) {
++          longest_work.emplace_back(ms, s.item - passes_.size());
++        }
+         work.first += ms;
+         ++work.second;
+       }
+@@ -620,114 +590,113 @@ uint32_t MetalPassMetrics::Write() {
+   if (!frame_count) {
+     return 0;
+   }
+-  MetalRenderTargetCache* cache = command_processor_.render_target_cache();
++  // For the log: the first frame's totals, the work between its passes, and
++  // its passes, those that took the longest first.
++  if (!pass_metrics_log) {
++    return uint32_t(frame_count);
++  }
+   fmt::memory_buffer out;
+   auto it = std::back_inserter(out);
+-  // A frame's totals; the gap is GPU time in neither passes nor sampled work.
+-  auto write_frame = [&](size_t f) {
+-    fmt::format_to(it, "\"frameWallMs\":{:.3f},\"frameGpuMs\":{:.3f}",
+-                   frames_[f].wall_ms, frame_times[f].gpu_ms);
+-    if (frame_times[f].gpu_ms < 0.0) {
+-      return;
+-    }
+-    fmt::format_to(it, ",\"other\":[");
+-    bool first = true;
+-    for (size_t k = 0; k < frame_times[f].work.size(); ++k) {
+-      const auto& [ms, n] = frame_times[f].work[k];
+-      if (n) {
+-        fmt::format_to(it, "{}{{\"kind\":\"{}\",\"ms\":{:.4f},\"n\":{}}}",
+-                       first ? "" : ",", kMetalWorkNames[k], ms, n);
+-        first = false;
+-      }
+-    }
+-    fmt::format_to(it, "],\"gapMs\":{:.4f}", frame_times[f].gap_ms);
+-  };
+-  fmt::format_to(it,
+-                 "{{\"schema\":2,\"kind\":\"passes\",\"titleId\":\"{:08X}\","
+-                 "\"cpuBackend\":\"{}\","
+-                 "\"time\":{},\"device\":\"{}\",\"scale\":[{},{}],"
+-                 "\"timing\":{},",
+-                 title_id_, cpu_backend_, int64_t(::time(nullptr)),
+-                 device_model_, cache ? cache->draw_resolution_scale_x() : 1,
+-                 cache ? cache->draw_resolution_scale_y() : 1,
+-                 samples_ ? "true" : "false");
+-  write_frame(0);
+-  fmt::format_to(it, ",\"cfg\":{},\"before\":{{", settings_);
+-  auto write_events = [&](const Events& events) {
+-    bool first = true;
+-    for (size_t i = 0; i < kEventCount; ++i) {
+-      if (!events[i]) {
+-        continue;
+-      }
+-      fmt::format_to(it, "{}\"{}\":{}", first ? "" : ",", kEventKeys[i],
+-                     events[i]);
+-      first = false;
+-    }
+-  };
+-  write_events(frames_[0].events_before_first_pass);
+-  fmt::format_to(it, "}},\"passes\":[");
+   auto [first_pass, end_pass] = frame_passes(0);
++  double pass_ms = 0.0, vertex_ms = 0.0, fragment_ms = 0.0;
++  uint32_t draws = 0;
++  uint64_t vertices = 0;
++  std::vector<size_t> order;
+   for (size_t p = first_pass; p < end_pass; ++p) {
+     const Pass& pass = passes_[p];
+-    // Bytes the pass moves between tile memory and memory: loads and stores
+-    // of every sample of its render area (the whole attachment when it has
+-    // none).
+-    uint64_t pixels = uint64_t(pass.area_width ? pass.area_width : pass.width) *
+-                      (pass.area_height ? pass.area_height : pass.height);
+-    uint64_t load_bytes = 0, store_bytes = 0;
+-    fmt::format_to(it,
+-                   "{}{{\"w\":{},\"h\":{},\"areaH\":{},\"samples\":{},"
+-                   "\"draws\":{},\"vertices\":{},\"ms\":{:.4f},\"vsMs\":{:.4f},"
+-                   "\"fsMs\":{:.4f},\"att\":[",
+-                   p ? "," : "", pass.width, pass.height, pass.area_height,
+-                   pass.samples, pass.draws, pass.vertices, pass.ms, pass.vs_ms,
+-                   pass.fs_ms);
+-    for (size_t a = 0; a < pass.attachments.size(); ++a) {
+-      const Attachment& att = pass.attachments[a];
+-      uint64_t bytes = pixels * PassFormatBytes(att.format);
+-      if (att.load == 'L') {
+-        load_bytes += bytes * pass.samples;
++    pass_ms += std::max(pass.ms, 0.0);
++    vertex_ms += std::max(pass.vs_ms, 0.0);
++    fragment_ms += std::max(pass.fs_ms, 0.0);
++    draws += pass.draws;
++    vertices += pass.vertices;
++    order.push_back(p);
++  }
++  fmt::format_to(it,
++                 "GPU {:.1f} ms of {:.1f}; {} passes {:.1f} ms (vertex {:.1f}, "
++                 "fragment {:.1f}), {} draws, {} k vertices;",
++                 frame_times[0].gpu_ms, frames_[0].wall_ms, order.size(),
++                 pass_ms, vertex_ms, fragment_ms, draws, vertices / 1000);
++  for (size_t k = 0; k < frame_times[0].work.size(); ++k) {
++    const auto& [ms, n] = frame_times[0].work[k];
++    if (n) {
++      fmt::format_to(it, " {} {:.1f} ms in {},", kMetalWorkNames[k], ms, n);
++    }
++  }
++  fmt::format_to(it, " rest {:.1f} ms", frame_times[0].gap_ms);
++  pass_metrics_log(fmt::to_string(out));
++  std::sort(longest_work.rbegin(), longest_work.rend());
++  out.clear();
++  fmt::format_to(it, "longest between passes:");
++  for (size_t i = 0; i < std::min(longest_work.size(), size_t(16)); ++i) {
++    const auto [ms, item] = longest_work[i];
++    const MetalWork kind = works_[item].kind;
++    fmt::format_to(it, " {} {} {:.2f} ms,", kMetalWorkNames[size_t(kind)],
++                   std::count_if(works_.begin(), works_.begin() + item,
++                                 [&](const Work& work) {
++                                   return work.kind == kind;
++                                 }),
++                   ms);
++  }
++  pass_metrics_log(fmt::to_string(out));
++  std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
++    return passes_[a].ms > passes_[b].ms;
++  });
++  constexpr size_t kUploadsPerLine = 12;
++  for (size_t i = 0; i < uploads_.size();) {
++    std::string line = "uploads";
++    for (size_t n = 0; n < kUploadsPerLine && i < uploads_.size(); ++n, ++i) {
++      line += (n ? "; " : ": ") + uploads_[i];
++    }
++    pass_metrics_log(line);
++  }
++  constexpr size_t kPassesPerLine = 6, kPassesLogged = 36;
++  for (size_t i = 0; i < std::min(order.size(), kPassesLogged);) {
++    out.clear();
++    for (size_t n = 0; n < kPassesPerLine && i < order.size(); ++n, ++i) {
++      const Pass& pass = passes_[order[i]];
++      fmt::format_to(it, "{}#{} {:.2f} ms (v {:.2f} f {:.2f}) {}x{}",
++                     n ? "; " : "", order[i] - first_pass, pass.ms, pass.vs_ms,
++                     pass.fs_ms, pass.width, pass.height);
++      if (pass.area_height && pass.area_height != pass.height) {
++        fmt::format_to(it, "/{}", pass.area_height);
+       }
+-      if (att.store == 'S') {
+-        store_bytes += bytes * pass.samples;
++      if (pass.samples > 1) {
++        fmt::format_to(it, " {}x", pass.samples);
++      }
++      for (const Attachment& att : pass.attachments) {
++        fmt::format_to(it, " {}:{}{}", PassFormatName(att.format),
++                       char(att.load), char(att.store));
++      }
++      fmt::format_to(it, " d{} v{}k", pass.draws, pass.vertices / 1000);
++      if (pass.ms > 0.3) {
++        for (const Shader* shader : pass.pixel_shaders) {
++          fmt::format_to(it, " {:016X}", shader->ucode_data_hash());
++        }
++      }
++      for (size_t e = 0; e < kEventCount; ++e) {
++        if (pass.events[e]) {
++          fmt::format_to(it, " {}={}", kEventKeys[e], pass.events[e]);
++        }
+       }
+-      fmt::format_to(it, "{}\"{}:{}{}\"", a ? "," : "",
+-                     PassFormatName(att.format), char(att.load),
+-                     char(att.store));
+     }
+-    fmt::format_to(it, "],\"loadKB\":{},\"storeKB\":{},\"ev\":{{",
+-                   load_bytes >> 10, store_bytes >> 10);
+-    write_events(pass.events);
+-    fmt::format_to(it, "}}}}");
+-  }
+-  fmt::format_to(it, "]");
+-  // The frames after it: their totals.
+-  if (frame_count > 1) {
+-    fmt::format_to(it, ",\"more\":[");
+-    for (size_t f = 1; f < frame_count; ++f) {
+-      fmt::format_to(it, "{}{{", f > 1 ? "," : "");
+-      write_frame(f);
+-      fmt::format_to(it, "}}");
++    pass_metrics_log(fmt::to_string(out));
++  }
++  // What the longest pass works out for its pixels, once for each shader.
++  constexpr size_t kMaxShadersLogged = 12, kMaxShaderText = 24000;
++  if (!order.empty()) {
++    for (const Shader* shader : passes_[order[0]].pixel_shaders) {
++      const uint64_t hash = shader->ucode_data_hash();
++      if (shaders_logged_.size() >= kMaxShadersLogged ||
++          std::find(shaders_logged_.begin(), shaders_logged_.end(), hash) !=
++              shaders_logged_.end()) {
++        continue;
++      }
++      shaders_logged_.push_back(hash);
++      pass_metrics_log(
++          fmt::format("pixel shader {:016X}:\n{}", hash,
++                      shader->ucode_disassembly().substr(0, kMaxShaderText)));
+     }
+-    fmt::format_to(it, "]");
+-  }
+-  fmt::format_to(it, "}}\n");
+-
+-  std::error_code error;
+-  std::filesystem::create_directories(file_.parent_path(), error);
+-  FILE* f = filesystem::OpenFile(file_, "ab");
+-  if (!f) {
+-    XELOGW("Pass metrics: can't write {}",
+-           xe::strip_pii(xe::path_to_utf8(file_)));
+-    return 0;
+   }
+-  fwrite(out.data(), 1, out.size(), f);
+-  fclose(f);
+-  XELOGI(
+-      "Pass metrics: timed {} frames, the first {} passes, {:.2f} ms GPU, "
+-      "{:.2f} ms CPU against a usual {:.2f} ms",
+-      frame_count, end_pass - first_pass, frame_times[0].gpu_ms,
+-      frames_[0].wall_ms, typical_frame_ms_);
+   return uint32_t(frame_count);
+ }
+ 
+diff --git a/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.h b/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.h
+index c1eb540e3..ffb3df3fb 100644
+--- a/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.h
++++ b/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.h
+@@ -33,6 +33,9 @@ namespace metal {
+ 
+ class MetalCommandProcessor;
+ 
++// Where the timed frames go, a line at a time.
++inline void (*pass_metrics_log)(const std::string& line) = nullptr;
++
+ // Times up to three frames in a row every interval and appends to a JSON Lines
+ // file: per pass the render target shape, load and store actions, draws,
+ // vertices, the resolves and transfers around it and its GPU time; the work
+@@ -58,6 +61,8 @@ class MetalPassMetrics : public MetalPassObserver {
+ 
+   void BeginPass(MTL::RenderPassDescriptor* descriptor) override;
+   void Draw(uint32_t host_vertices) override;
++  void DrawPixelShader(const Shader* pixel_shader) override;
++  void Upload(const std::string& what) override;
+   void EndPass(MTL::RenderPassDescriptor* descriptor,
+                uint32_t stored_targets) override;
+   void AddCommandBuffer(MTL::CommandBuffer* command_buffer) override;
+@@ -85,6 +90,7 @@ class MetalPassMetrics : public MetalPassObserver {
+     uint32_t draws = 0;
+     uint64_t vertices = 0;
+     Events events{};
++    std::vector<const Shader*> pixel_shaders;  // the first few
+     int first_sample = -1;  // of its 4 in samples_
+     // GPU time: its share of the frame, its vertex and fragment stages.
+     double ms = -1.0, vs_ms = -1.0, fs_ms = -1.0;
+@@ -147,6 +153,8 @@ class MetalPassMetrics : public MetalPassObserver {
+   std::chrono::steady_clock::time_point last_swap_;
+   double typical_frame_ms_ = 0.0;
+   std::vector<Frame> frames_;
++  std::vector<std::string> uploads_;  // of the first frame
++  std::vector<uint64_t> shaders_logged_;
+   std::vector<Pass> passes_;
+   std::vector<Work> works_;
+   uint32_t samples_used_ = 0;

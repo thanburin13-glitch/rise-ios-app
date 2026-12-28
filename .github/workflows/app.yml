@@ -1,0 +1,96 @@
+name: iOS test app
+
+on:
+  push:
+    paths: ["patches/**", "app/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  app:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      REXGLUE_TAG: v0.16.0
+      MOLTENVK_TAG: v1.4.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          xcodebuild -version
+          clang --version
+          cmake --version
+          command -v ninja || brew install ninja
+
+      - name: Get ReXGlue and apply the iOS patch
+        run: |
+          git clone --quiet --depth 1 --branch "$REXGLUE_TAG" --recurse-submodules --shallow-submodules \
+            https://github.com/rexglue/rexglue-sdk.git src
+          git -C src apply --verbose "$PWD/patches/rexglue-0.16.0-ios.patch"
+
+      - name: Get MoltenVK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$MOLTENVK_TAG" --repo KhronosGroup/MoltenVK --pattern 'MoltenVK-ios.tar'
+          tar -xf MoltenVK-ios.tar
+          lib=$(find "$PWD/MoltenVK" -path '*static*ios-arm64/libMoltenVK.a' | head -1)
+          test -n "$lib"
+          echo "MOLTENVK_LIB=$lib" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          set -o pipefail
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          cmake -S app -B build -G Ninja -DREXSDK_DIR="$PWD/src" \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_MACOSX_BUNDLE=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_TRACY=OFF \
+            -DIconv_IS_BUILT_IN=OFF -DIconv_LIBRARY="$sdk/usr/lib/libiconv.tbd" \
+            -DREXGLUE_IOS_MOLTENVK_LIBRARY="$MOLTENVK_LIB" 2>&1 | tee configure.log
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build --parallel --target rise -- -k 0 2>&1 | tee build.log
+
+      - name: Errors
+        if: failure()
+        run: grep -nE 'error:|Error at|FAILED:|Undefined symbols' -A6 configure.log build.log | head -400 || true
+
+      - name: Package
+        run: |
+          app=$(find build -name rise.app -maxdepth 3 | head -1)
+          plutil -lint "$app/Info.plist"
+          ls -l "$app" "$app/Frameworks"
+          for f in "$app/rise" "$app"/Frameworks/*.dylib; do
+            otool -L "$f" | grep '@rpath' | awk '{print $1}' | sed 's|@rpath/||' | while read -r lib; do
+              test -e "$app/Frameworks/$lib" || { echo "missing $lib, needed by $f"; exit 1; }
+            done
+            codesign --force --sign - "$f"
+          done
+          codesign --force --sign - "$app"
+          mkdir -p Payload && cp -R "$app" Payload/
+          zip -qry rise-test.ipa Payload
+          ls -l rise-test.ipa
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          app=$(find build -name rise.app -maxdepth 3 | head -1)
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest rise-test.ipa --target "$GITHUB_SHA" --title "iPhone app without a game" \
+            --notes "ReXGlue 0.16.0 for iOS with the host app. No game code and no game files."
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rise-test-ipa
+          path: |
+            rise-test.ipa
+            *.log
