@@ -10,13 +10,16 @@ permissions:
 
 jobs:
   app:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     env:
       REXGLUE_TAG: v0.16.0
       MOLTENVK_TAG: v1.4.2
     steps:
       - uses: actions/checkout@v4
+
+      - name: Newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | grep -v -i beta | sort -V | tail -1)/Contents/Developer"
 
       - name: Tools
         run: |
