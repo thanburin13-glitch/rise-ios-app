@@ -1,0 +1,66 @@
+# Builds the iOS host app (no game code) on Codemagic's macOS, the same way the GitHub app.yml does.
+# The result, rise-test.ipa, is an artifact you download; the game is added to it off Codemagic.
+workflows:
+  ios-app:
+    name: Rise iOS app
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: latest
+      vars:
+        REXGLUE_TAG: v0.16.0
+        MOLTENVK_TAG: v1.4.2
+    scripts:
+      - name: Tools
+        script: |
+          set -e
+          command -v ninja || brew install ninja
+          cmake --version && clang --version
+      - name: Get ReXGlue and apply the iOS patch
+        script: |
+          set -e
+          git clone --quiet --depth 1 --branch "$REXGLUE_TAG" --recurse-submodules --shallow-submodules \
+            https://github.com/rexglue/rexglue-sdk.git src
+          git -C src apply --verbose "$CM_BUILD_DIR/patches/rexglue-0.16.0-ios.patch"
+      - name: Get MoltenVK
+        script: |
+          set -e
+          curl -fL -o MoltenVK-ios.tar \
+            "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_TAG/MoltenVK-ios.tar"
+          tar -xf MoltenVK-ios.tar
+          lib=$(find "$PWD/MoltenVK" -path '*static*ios-arm64/libMoltenVK.a' | head -1)
+          test -n "$lib"
+          echo "MOLTENVK_LIB=$lib" >> "$CM_ENV"
+      - name: Configure
+        script: |
+          set -eo pipefail
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          cmake -S app -B build -G Ninja -DREXSDK_DIR="$PWD/src" \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_MACOSX_BUNDLE=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_TRACY=OFF \
+            -DIconv_IS_BUILT_IN=OFF -DIconv_LIBRARY="$sdk/usr/lib/libiconv.tbd" \
+            -DREXGLUE_IOS_MOLTENVK_LIBRARY="$MOLTENVK_LIB" 2>&1 | tee configure.log
+      - name: Build
+        script: |
+          set -eo pipefail
+          cmake --build build --parallel --target rise -- -k 0 2>&1 | tee build.log
+      - name: Errors on failure
+        script: |
+          if [ ! -d build ]; then exit 0; fi
+          grep -nE 'error:|Error at|FAILED:|Undefined symbols' -A6 configure.log build.log | head -400 || true
+      - name: Package
+        script: |
+          set -e
+          app=$(find build -name rise.app -maxdepth 3 | head -1)
+          test -n "$app"
+          plutil -lint "$app/Info.plist"
+          for f in "$app/rise" "$app"/Frameworks/*.dylib; do codesign --force --sign - "$f"; done
+          codesign --force --sign - "$app"
+          mkdir -p Payload && cp -R "$app" Payload/
+          zip -qry rise-test.ipa Payload
+          ls -l rise-test.ipa
+    artifacts:
+      - rise-test.ipa
+      - "*.log"
