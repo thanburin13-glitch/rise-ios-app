@@ -113,7 +113,8 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
     self.layer.cornerRadius = control->size / 2;
     self.layer.borderWidth = 1;
     self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.3].CGColor;
-    self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.25];
+    // Dark enough to read the letters over a white mat.
+    self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
     if (control->kind == Kind::kStick) {
       const CGFloat size = control->size * 0.4;
       _knob = [[UIView alloc] initWithFrame:CGRectMake(0, 0, size, size)];
@@ -147,7 +148,7 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
 }
 
 - (void)shade:(BOOL)pressed {
-  self.backgroundColor = [UIColor colorWithWhite:pressed ? 1 : 0 alpha:pressed ? 0.35 : 0.25];
+  self.backgroundColor = [UIColor colorWithWhite:pressed ? 1 : 0 alpha:pressed ? 0.35 : 0.5];
 }
 
 - (void)setHeld:(BOOL)held {
