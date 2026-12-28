@@ -30,6 +30,7 @@ struct Row {
   bool in_game_only = false;
 };
 
+bool HasMakerPage() { return MakerPage() != nil; }
 bool PictureIsLarger() { return Setting(@"output_height") != 720; }
 bool HasControls() { return Setting(@"show_controls") != 0; }
 bool HasSwipe() { return HasControls() && Setting(@"swipe_look") != 0; }
@@ -37,10 +38,14 @@ bool HasSwipe() { return HasControls() && Setting(@"swipe_look") != 0; }
 const Row kRows[] = {
     {Kind::kPage, nil, @"ภาพ", nil, .metal_only = true},
     {Kind::kChoice, @"frame_limit", @"เฟรมเรต",
-     @"60 คือแบบของเกม ถ้าเครื่องร้อนจนเกมเดินช้าให้ใช้ 30 ความเร็วในไฟต์เท่าเดิมและเย็นกว่า", 60,
+     @"60 ลื่นสุด ถ้าเครื่องร้อนจะลดเป็น 30 เองตอนจบฉาก เล่นยาวเลือก 30 ความเร็วในไฟต์เท่าเดิม", 60,
      .restart = true, .metal_only = true, .options = {{@"30", 0}, {@"60", 60}}},
+    {Kind::kChoice, @"scene_height", @"ความละเอียดฉาก",
+     @"ยิ่งต่ำเครื่องยิ่งร้อนช้า แต่ฉากเบลอขึ้น เมนูกับตัวหนังสือวางเหมือนเดิม 576p คือจุดที่พอดี", 576,
+     .restart = true, .metal_only = true,
+     .options = {{@"448p", 448}, {@"512p", 512}, {@"576p", 576}, {@"640p", 640}, {@"720p", 720}}},
     {Kind::kChoice, @"output_height", @"ความละเอียดบนจอ",
-     @"เกมวาดที่ 720p แล้วขยายเป็นขนาดนี้ก่อนขึ้นจอ สูงขึ้นขอบเนียนกว่า แต่ใช้แรงเพิ่ม", 720,
+     @"ขยายภาพของเกมเป็นขนาดนี้ก่อนขึ้นจอ สูงขึ้นขอบเนียนกว่า แต่ใช้แรงเพิ่ม", 720,
      .metal_only = true,
      .options = {{@"720p", 720}, {@"900p", 900}, {@"1080p", 1080}, {@"เต็มจอ", 0}}},
     {Kind::kChoice, @"scaler", @"วิธีขยายภาพ",
@@ -117,6 +122,10 @@ const Row kRows[] = {
      .options = {{@"สั้น", 4}, {@"ปกติ", 8}, {@"ยาว", 16}}},
 
     {Kind::kPage, nil, @"ทั่วไป", nil},
+    {Kind::kChoice, @"theme", @"ธีมสี", @"สีของหน้านี้ หน้าตั้งค่าในเกม และปุ่มต่าง ๆ ของแอป", 0,
+     .options = {{@"แดง", 0}, {@"น้ำเงิน", 1}, {@"ทอง", 2}, {@"เขียว", 3}, {@"ขาวดำ", 4}}},
+    {Kind::kAction, @"maker", @"เพจ Facebook", @"เปิดเพจของผู้ทำแอปนี้", .options = {{@"เปิดเพจ", 0}},
+     .works = HasMakerPage},
     {Kind::kMenu, @"language", @"ภาษาของเกม",
      @"ใช้ได้เฉพาะภาษาที่มีในแผ่นของคุณ ถ้าเกมเปิดไม่ขึ้นให้กลับมาเลือก English", 1, .restart = true,
      .options = {{@"English", 1},
@@ -163,12 +172,12 @@ NSString* const kColorKeys[] = {@"filter",   @"brightness", @"gamma", @"contrast
 
 struct Preset {
   NSString* name;
-  float frame_limit, output_height, scaler, sharpness, antialiasing, anisotropic;
+  float frame_limit, scene_height, output_height, scaler, sharpness, antialiasing, anisotropic;
 };
 const Preset kPresets[] = {
-    {@"เย็น 30", 0, 720, 0, 0, 0, -1},
-    {@"ลื่น 60", 60, 720, 0, 0, 0, -1},
-    {@"คมชัด 30", 0, 1080, 3, 0.3f, 1, 5},
+    {@"เย็น 30", 0, 576, 720, 0, 0, 0, -1},
+    {@"ลื่น 60", 60, 576, 720, 0, 0, 0, -1},
+    {@"คมชัด 30", 0, 720, 1080, 3, 0.3f, 1, 5},
 };
 
 void Save(NSString* key, float value) {
@@ -193,6 +202,18 @@ UILabel* Label(NSString* text, UIFont* font, CGFloat alpha) {
 
 }  // namespace
 
+NSURL* MakerPage() {
+  static NSURL* page;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSString* path = [NSBundle.mainBundle pathForResource:@"badge" ofType:@"txt"];
+    NSString* text = path ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
+    NSArray<NSString*>* lines = [text componentsSeparatedByString:@"\n"];
+    page = lines.count > 2 && lines[2].length ? [NSURL URLWithString:lines[2]] : nil;
+  });
+  return page;
+}
+
 float Setting(NSString* key) {
   if (NSNumber* saved = [NSUserDefaults.standardUserDefaults objectForKey:key]) {
     return saved.floatValue;
@@ -216,6 +237,7 @@ NSArray<NSString*>* PresetNames() {
 void ApplyPreset(NSInteger index) {
   const Preset& preset = kPresets[index];
   Save(@"frame_limit", preset.frame_limit);
+  Save(@"scene_height", preset.scene_height);
   Save(@"output_height", preset.output_height);
   Save(@"scaler", preset.scaler);
   Save(@"sharpness", preset.sharpness);
@@ -227,6 +249,7 @@ NSInteger CurrentPreset() {
   for (size_t i = 0; i < std::size(kPresets); ++i) {
     const Preset& preset = kPresets[i];
     if (Setting(@"frame_limit") == preset.frame_limit &&
+        Setting(@"scene_height") == preset.scene_height &&
         Setting(@"output_height") == preset.output_height && Setting(@"scaler") == preset.scaler &&
         Setting(@"sharpness") == preset.sharpness &&
         Setting(@"antialiasing") == preset.antialiasing &&
@@ -507,7 +530,7 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
   switch (row.kind) {
     case Kind::kSwitch: {
       UISwitch* toggle = [UISwitch new];
-      toggle.onTintColor = [UIColor colorWithRed:0.85 green:0.22 blue:0.18 alpha:1];
+      toggle.onTintColor = SwitchColor();
       // The track of one that is off can't be seen on the dark otherwise.
       toggle.backgroundColor = [UIColor colorWithWhite:1 alpha:0.16];
       toggle.layer.cornerRadius = toggle.intrinsicContentSize.height / 2;
@@ -544,6 +567,10 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
       return [[OptionBar alloc] initWithTitles:titles];
     }
   }
+}
+
+- (NSInteger)page {
+  return _bar.index;
 }
 
 - (UIControl*)pageBar {
@@ -652,11 +679,27 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
 }
 
 - (void)save:(float)value tag:(NSInteger)tag {
+  const float before = Setting(kRows[tag].key);
   Save(kRows[tag].key, value);
   [self showEffects];
+  if ([kRows[tag].key isEqualToString:@"theme"] && value != before) {
+    [self wear];
+    return;
+  }
   if (self.chosen) {
     self.chosen(kRows[tag].restart);
   }
+}
+
+// The page is made again, after the touch that chose this is over.
+- (void)wear {
+  __weak SettingsList* weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    void (^themed)(void) = weakSelf.themed;
+    if (themed) {
+      themed();
+    }
+  });
 }
 
 - (void)act:(UIButton*)button {
@@ -673,11 +716,18 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
     if (self.chosen) {
       self.chosen(NO);
     }
+    if ([key isEqualToString:@"reset"]) {
+      [self wear];
+    }
     return;
   }
   NSString* documents =
       NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
   BOOL done = YES;
+  if ([key isEqualToString:@"maker"]) {
+    [UIApplication.sharedApplication openURL:MakerPage() options:[NSDictionary dictionary] completionHandler:nil];
+    return;
+  }
   if ([key isEqualToString:@"backup"]) {
     done = ShareSaves(documents, button);
   } else if ([key isEqualToString:@"log"]) {
@@ -715,7 +765,7 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
     _box.layer.borderColor = [AccentColor() colorWithAlphaComponent:0.35].CGColor;
     _box.clipsToBounds = YES;
     [self addSubview:_box];
-    _backdrop = [[Backdrop alloc] initWithShade:0.72];
+    _backdrop = [[Backdrop alloc] initWithShade:0.72 sharp:NO];
     _backdrop.alpha = 0.94;
     [_box addSubview:_backdrop];
     _scroll = [UIScrollView new];
@@ -748,6 +798,10 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
     _list.turned = ^{
       [weakSelf turned];
     };
+    const BOOL with_metal = metal;
+    _list.themed = ^{
+      [weakSelf wear:with_metal];
+    };
     _list.asked = ^(NSString*) {
       SettingsPanel* panel = weakSelf;
       void (^arrange)(void) = panel.arrange;
@@ -758,6 +812,20 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
     };
   }
   return self;
+}
+
+// Another panel like this one in the new colors.
+- (void)wear:(BOOL)metal {
+  UIView* host = self.superview;
+  if (!host) {
+    return;
+  }
+  SettingsPanel* panel = [[SettingsPanel alloc] initWithFrame:host.bounds metal:metal];
+  panel.changed = self.changed;
+  panel.arrange = self.arrange;
+  [panel showPage:_list.page];
+  [host addSubview:panel];
+  [self removeFromSuperview];
 }
 
 - (void)chosen:(BOOL)restart {

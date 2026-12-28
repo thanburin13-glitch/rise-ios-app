@@ -29,6 +29,9 @@
 
 rex::kernel::RecompiledModule& GetRecompiledModule();
 
+// Whether the files that name the maker of this copy are as they were, asked of the game's library.
+static bool (*g_integrity)() = nullptr;
+
 #if defined(RISE_STUB)
 // The game library of a private copy of the app, or null.
 static rex::kernel::RecompiledModule* LoadGameLibrary() {
@@ -75,7 +78,6 @@ struct MetalDriver {
 MetalDriver g_metal;
 
 // Set when the game library is loaded: tells whether the app's mark is untouched.
-bool (*g_integrity)() = nullptr;
 
 bool HasMetalDriver() {
   if (@available(iOS 26.0, *)) {
@@ -253,11 +255,28 @@ int main(int argc, char** argv) {
         if (line.starts_with("--")) {
           settings.push_back(line);
         } else if (line.starts_with("metal:--")) {
-          metal_options += " " + line.substr(6);
+          metal_options += " " + std::string(line.c_str() + 6);
         }
       }
     }
     setenv("REX_METAL_OPTIONS", metal_options.c_str(), 1);
+    // Read by the game's library, which leaves the game's own size when it is empty.
+    const char* scene = "";
+    switch (static_cast<int>(Setting(@"scene_height"))) {
+      case 448:
+        scene = "800x448";
+        break;
+      case 512:
+        scene = "912x512";
+        break;
+      case 576:
+        scene = "1024x576";
+        break;
+      case 640:
+        scene = "1136x640";
+        break;
+    }
+    setenv("RISE_SCENE_SIZE", scene, 1);
     // Writing a log file is off by default so it does not use space over time. The budget caps it
     // when the player turns it on to catch a problem.
     const bool write_log = Setting(@"log_file") != 0;

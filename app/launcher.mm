@@ -15,7 +15,6 @@
   UIButton* _badge;
   UIImageView* _badgePicture;
   UIStackView* _badgeText;
-  NSURL* _badgeLink;
   UIStackView* _titles;
   UILabel* _state;
   UIButton* _play;
@@ -23,6 +22,7 @@
   UIButton* _save;
   NSMutableArray<UIButton*>* _presets;
   UIView* _box;
+  UIView* _side;
   UIScrollView* _scroll;
   SettingsList* _list;
   NSTimer* _timer;
@@ -64,8 +64,14 @@
 
 - (void)viewDidLoad {
   [super viewDidLoad];
-  _backdrop = [[Backdrop alloc] initWithShade:0.62];
+  _backdrop = [[Backdrop alloc] initWithShade:0.44 sharp:YES];
   [self.view addSubview:_backdrop];
+
+  // Dark behind the text of the left side.
+  _side = [UIView new];
+  _side.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.6];
+  _side.layer.cornerRadius = 22;
+  [self.view addSubview:_side];
 
   _icon = [[UIImageView alloc] initWithImage:CoverImage()];
   _icon.contentMode = UIViewContentModeScaleAspectFill;
@@ -99,9 +105,9 @@
     _badgeText.axis = UILayoutConstraintAxisVertical;
     _badgeText.spacing = 3;
     _badgeText.userInteractionEnabled = NO;
+    _badge.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.6];
     [_badge addSubview:_badgeText];
     _badge.accessibilityLabel = [lines.firstObject stringByAppendingFormat:@" %@", second.text ?: @""];
-    _badgeLink = lines.count > 2 && lines[2].length ? [NSURL URLWithString:lines[2]] : nil;
   }
 
   // A private copy of the app can name who made it.
@@ -132,7 +138,9 @@
   _play.backgroundColor = AccentColor();
   [_play setTitleColor:InkColor() forState:UIControlStateNormal];
   _save = [self button:@"สำรองเซฟ" size:14 action:@selector(save:)];
+  _save.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.6];
   _log = [self button:@"ส่งไฟล์ log" size:14 action:@selector(share:)];
+  _log.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.6];
 
   _presets = [NSMutableArray array];
   if (self.metal) {
@@ -145,7 +153,8 @@
   }
 
   _box = [UIView new];
-  _box.backgroundColor = [InkColor() colorWithAlphaComponent:0.42];
+  // Dark enough to read over the sharp cover.
+  _box.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.74];
   _box.layer.borderWidth = 1;
   _box.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
   _box.layer.cornerRadius = 18;
@@ -156,11 +165,15 @@
   [_box addSubview:_scroll];
   _list = [[SettingsList alloc] initWithMetal:self.metal inGame:NO];
   [_scroll addSubview:_list];
+  _list.pageBar.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.82];
   [self.view addSubview:_list.pageBar];
 
   __weak LauncherController* weakSelf = self;
   _list.chosen = ^(BOOL) {
     [weakSelf markPreset];
+  };
+  _list.themed = ^{
+    [weakSelf wear];
   };
   _list.turned = ^{
     [weakSelf turned];
@@ -172,6 +185,21 @@
                                              block:^(NSTimer*) {
                                                [weakSelf showState];
                                              }];
+}
+
+// Another page like this one in the new colors.
+- (void)wear {
+  UIWindow* window = self.view.window;
+  if (!window || !_timer) {
+    return;
+  }
+  [_timer invalidate];
+  _timer = nil;
+  LauncherController* page =
+      static_cast<LauncherController*>(MakeLauncher(self.metal, self.documents, self.started));
+  const NSInteger shown = _list.page;
+  window.rootViewController = page;
+  [page showPage:shown];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -189,10 +217,16 @@
   const CGFloat x = area.origin.x;
   const CGFloat bottom = CGRectGetMaxY(area);
 
+  _side.frame = CGRectMake(x - 10, area.origin.y - 10, left + 20, area.size.height + 20);
+
   // With the card there is less room for the cover.
   const CGFloat side =
       _badge ? MAX(72, MIN(104, area.size.height * 0.24)) : MAX(84, MIN(132, area.size.height * 0.32));
-  _icon.frame = CGRectMake(x, area.origin.y, side, side);
+  // A wide cover is shown whole.
+  const CGSize cover = _icon.image.size;
+  const bool wide = cover.height > 0 && cover.width > cover.height * 1.3;
+  _icon.frame = wide ? CGRectMake(x, area.origin.y, left, MIN(side + 12, left * cover.height / cover.width))
+                     : CGRectMake(x, area.origin.y, side, side);
   _titles.frame = CGRectMake(
       x, CGRectGetMaxY(_icon.frame) + 10, left,
       [_titles systemLayoutSizeFittingSize:CGSizeMake(left, 0)
@@ -206,7 +240,7 @@
   const CGFloat text = CGRectGetMaxY(_titles.frame) + 8;
   CGFloat below = CGRectGetMinY(_play.frame) - 8;
   if (_badge) {
-    const CGFloat height = 78;
+    const CGFloat height = 72;
     _badge.frame = CGRectMake(x, below - height, left, height);
     _badgePicture.frame = CGRectMake(5, 5, height - 10, height - 10);
     const CGFloat width = left - height - 14;
@@ -251,7 +285,7 @@
     [button setTitleColor:color forState:UIControlStateNormal];
     button.layer.borderColor =
         (chosen ? AccentColor() : [UIColor colorWithWhite:1 alpha:0.2]).CGColor;
-    button.backgroundColor = chosen ? [AccentColor() colorWithAlphaComponent:0.15] : UIColor.clearColor;
+    button.backgroundColor = [UIColor colorWithWhite:chosen ? 0.12 : 0.03 alpha:chosen ? 0.88 : 0.62];
   }
 }
 
@@ -301,8 +335,8 @@
 }
 
 - (void)openBadge {
-  if (_badgeLink) {
-    [UIApplication.sharedApplication openURL:_badgeLink options:@{} completionHandler:nil];
+  if (NSURL* page = MakerPage()) {
+    [UIApplication.sharedApplication openURL:page options:[NSDictionary dictionary] completionHandler:nil];
   }
 }
 

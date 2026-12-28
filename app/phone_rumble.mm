@@ -42,7 +42,7 @@
            relativeTime:0
                duration:20];
   CHHapticPattern* pattern = [[CHHapticPattern alloc] initWithEvents:@[ event ]
-                                                          parameters:@[]
+                                                          parameters:[NSArray array]
                                                                error:nil];
   if (!pattern || ![_engine startAndReturnError:nil]) {
     return NO;

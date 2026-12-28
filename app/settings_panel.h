@@ -14,6 +14,9 @@ float Setting(NSString* key);
 @property(nonatomic, copy) void (^chosen)(BOOL restart);
 // Called after another page is shown.
 @property(nonatomic, copy) void (^turned)(void);
+// Called when the colors have changed, to make the page again.
+@property(nonatomic, copy) void (^themed)(void);
+@property(nonatomic, readonly) NSInteger page;
 // Called for a button the list can't answer itself.
 @property(nonatomic, copy) void (^asked)(NSString* key);
 // The rows that say they need a restart are marked unless the game has not started yet.
@@ -22,6 +25,9 @@ float Setting(NSString* key);
 // Shows the saved values again.
 - (void)reload;
 @end
+
+// The page of the maker of this copy, from its badge.txt, or nil.
+NSURL* MakerPage();
 
 // Sets of picture choices, by index.
 NSArray<NSString*>* PresetNames();
