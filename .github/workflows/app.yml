@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   app:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     env:
       REXGLUE_TAG: v0.16.0
