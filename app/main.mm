@@ -209,8 +209,6 @@ int main(int argc, char** argv) {
         [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
                                              inDomains:NSUserDomainMask]
             .firstObject.fileSystemRepresentation;
-    // The game's library reads this one itself while the game goes on.
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"auto_scene" : @1}];
 
     UIWindow* launcher = nil;
     if (Setting(@"show_launcher") != 0) {
@@ -244,7 +242,7 @@ int main(int argc, char** argv) {
         " --precise_interpolation=" + (Setting(@"precise_pixels") != 0 ? "true" : "false") +
         " --metal_prebuild_stored_pipelines=" +
         (Setting(@"prebuild_shaders") != 0 ? "true " : "false ") +
-        "--memexport_await_vertex_exports=false --memexport_await_pixel_exports=false";
+        "--memexport_await_vertex_exports=false --memexport_await_pixel_exports=true";
     // One setting per line, for tests without a new build. "metal:--name=value" is an option of the
     // Metal driver.
     if (std::ifstream file(documents + "/settings.txt"); file) {
@@ -260,23 +258,6 @@ int main(int argc, char** argv) {
       }
     }
     setenv("REX_METAL_OPTIONS", metal_options.c_str(), 1);
-    // Read by the game's library, which leaves the game's own size when it is empty.
-    const char* scene = "";
-    switch (static_cast<int>(Setting(@"scene_height"))) {
-      case 448:
-        scene = "800x448";
-        break;
-      case 512:
-        scene = "896x512";
-        break;
-      case 576:
-        scene = "1024x576";
-        break;
-      case 640:
-        scene = "1152x640";
-        break;
-    }
-    setenv("RISE_SCENE_SIZE", scene, 1);
     // Writing a log file is off by default so it does not use space over time. The budget caps it
     // when the player turns it on to catch a problem.
     const bool write_log = Setting(@"log_file") != 0;
@@ -401,8 +382,8 @@ int main(int argc, char** argv) {
       } else if (source.state == GameState::kReady) {
         running = static_cast<bool>(app.LaunchTitle());
       } else {
-        controls.message = @"No game files, or the copy is not complete.\nCopy Rom.img into this "
-                           @"app's folder, then open the app again.";
+        controls.message = @"ไม่พบไฟล์เกม หรือคัดลอกมาไม่ครบ\nคัดลอกไฟล์ .iso มาไว้ในโฟลเดอร์ของแอปนี้ "
+                           @"แล้วเปิดแอปใหม่";
       }
 
       __block int mode = 0;

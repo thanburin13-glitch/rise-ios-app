@@ -14,7 +14,7 @@ set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 
 set(REXSDK_DIR "" CACHE PATH "Patched ReXGlue 0.16.0 source tree")
 set(RISE_GAME_DIR "" CACHE PATH "Folder with the generated game code, empty for the test app")
-set(RISE_BUNDLE_ID "org.riserecomp.ios" CACHE STRING "Bundle identifier")
+set(RISE_BUNDLE_ID "org.ufc3recomp.ios" CACHE STRING "Bundle identifier")
 
 add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 
@@ -25,7 +25,7 @@ add_executable(
 target_link_libraries(rise PRIVATE rex::sdk SDL3::SDL3 "-framework Foundation" "-framework UIKit"
                                    "-framework QuartzCore" "-framework CoreGraphics"
                                    "-framework CoreHaptics" "-framework CoreImage"
-                                   "-framework CoreMotion" "-framework GameController")
+                                   "-framework GameController")
 target_compile_options(rise PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 rexglue_apply_target_settings(rise)
 rexglue_link_host_allocator(rise)
@@ -66,6 +66,8 @@ add_custom_command(
   TARGET rise
   POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory "${frameworks}"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/icon"
+          "$<TARGET_BUNDLE_DIR:rise>"
   VERBATIM
 )
 foreach (module IN LISTS modules)

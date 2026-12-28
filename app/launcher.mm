@@ -115,7 +115,7 @@
                                   objectForInfoDictionaryKey:@"CFBundleShortVersionString"]
                                   ?: @""];
   _titles = [[UIStackView alloc] initWithArrangedSubviews:@[
-    [self label:@"Rise of the Tomb Raider" font:[UIFont boldSystemFontOfSize:20] alpha:1],
+    [self label:@"UFC Undisputed 3" font:[UIFont boldSystemFontOfSize:20] alpha:1],
     [self label:credit.length ? [NSString stringWithFormat:@"%@ by %@", version, credit] : version
            font:[UIFont systemFontOfSize:13]
           alpha:0.65],
@@ -284,7 +284,7 @@
         heat = [name stringByAppendingString:@" ไม่ใช่แผ่นเกม Xbox 360 ที่อ่านได้"];
         break;
       default:
-        heat = @"ไม่พบไฟล์เกม\nคัดลอก Rom.img มาไว้ในโฟลเดอร์ของแอปนี้";
+        heat = @"ไม่พบไฟล์เกม\nคัดลอกไฟล์ .iso มาไว้ในโฟลเดอร์ของแอปนี้";
         break;
     }
   } else if (game.image) {

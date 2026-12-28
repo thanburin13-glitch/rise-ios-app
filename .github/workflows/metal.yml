@@ -2,6 +2,7 @@ name: Metal driver
 
 on:
   push:
+    branches-ignore: [ufc3]
     paths: ["metal/**", ".github/workflows/metal.yml"]
   workflow_dispatch:
 

@@ -2,8 +2,6 @@
 
 #import <CoreImage/CoreImage.h>
 
-#include <initializer_list>
-
 namespace {
 
 UIColor* Color(int rgb, CGFloat alpha) {
@@ -11,38 +9,6 @@ UIColor* Color(int rgb, CGFloat alpha) {
                          green:((rgb >> 8) & 255) / 255.0
                           blue:(rgb & 255) / 255.0
                          alpha:alpha];
-}
-
-// A mountain in the ice.
-UIImage* DrawCover(CGFloat side) {
-  UIGraphicsImageRenderer* renderer =
-      [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)];
-  return [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
-    CGContextRef draw = context.CGContext;
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    NSArray* sky = @[
-      (id)Color(0x4A9CC4, 1).CGColor, (id)Color(0x9AD3E8, 1).CGColor, (id)Color(0xE4F5FA, 1).CGColor
-    ];
-    const CGFloat places[] = {0, 0.55, 1};
-    CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)sky, places);
-    CGContextDrawLinearGradient(draw, gradient, CGPointZero, CGPointMake(0, side), 0);
-    CGGradientRelease(gradient);
-    CGColorSpaceRelease(space);
-    const auto shape = [&](std::initializer_list<CGPoint> points, UIColor* color) {
-      UIBezierPath* path = [UIBezierPath bezierPath];
-      for (const CGPoint& point : points) {
-        const CGPoint at = CGPointMake(point.x * side, point.y * side);
-        path.empty ? [path moveToPoint:at] : [path addLineToPoint:at];
-      }
-      [path closePath];
-      [color setFill];
-      [path fill];
-    };
-    shape({{-0.1, 1}, {0.2, 0.52}, {0.42, 0.8}, {0.5, 1}}, Color(0x4A86AB, 1));
-    shape({{0.12, 1}, {0.56, 0.24}, {1.1, 1}}, Color(0x1F557C, 1));
-    shape({{0.56, 0.24}, {0.40, 0.515}, {0.48, 0.47}, {0.54, 0.56}, {0.62, 0.46}, {0.72, 0.54}},
-          Color(0xF2FAFD, 1));
-  }];
 }
 
 UIImage* Blurred(UIImage* image) {
@@ -62,11 +28,11 @@ UIImage* Blurred(UIImage* image) {
 }  // namespace
 
 UIColor* AccentColor() {
-  return Color(0x9FDDF3, 1);
+  return Color(0xFFB23E, 1);
 }
 
 UIColor* InkColor() {
-  return Color(0x06182B, 1);
+  return Color(0x170A08, 1);
 }
 
 UIImage* CoverImage() {
@@ -80,7 +46,7 @@ UIImage* CoverImage() {
         cover = cover ?: [UIImage imageWithContentsOfFile:[folder stringByAppendingPathComponent:name]];
       }
     }
-    cover = cover ?: DrawCover(256);
+    cover = cover ?: [UIImage new];
   });
   return cover;
 }
@@ -97,7 +63,7 @@ UIImage* CoverImage() {
     dispatch_once(&once, ^{
       blurred = Blurred(CoverImage());
     });
-    self.backgroundColor = Color(0x0E3350, 1);
+    self.backgroundColor = Color(0x1B1113, 1);
     self.userInteractionEnabled = NO;
     self.clipsToBounds = YES;
     _picture = [[UIImageView alloc] initWithImage:blurred];
@@ -105,8 +71,8 @@ UIImage* CoverImage() {
     [self addSubview:_picture];
     _shade = [CAGradientLayer layer];
     _shade.colors = @[
-      (id)Color(0x0B3A5C, shade).CGColor, (id)Color(0x07253F, MIN(1, shade + 0.12)).CGColor,
-      (id)Color(0x041524, MIN(1, shade + 0.2)).CGColor
+      (id)Color(0x3A1418, shade).CGColor, (id)Color(0x1D0D10, MIN(1, shade + 0.12)).CGColor,
+      (id)Color(0x0C0708, MIN(1, shade + 0.2)).CGColor
     ];
     _shade.startPoint = CGPointMake(0.1, 0);
     _shade.endPoint = CGPointMake(0.9, 1);

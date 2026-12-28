@@ -15,7 +15,7 @@
 - (BOOL)application:(UIApplication*)application didFinishLaunchingWithOptions:(NSDictionary*)options {
   NSString* page = NSProcessInfo.processInfo.arguments.lastObject;
   NSString* documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
-  NSString* game = [documents stringByAppendingPathComponent:@"rottr-game"];
+  NSString* game = [documents stringByAppendingPathComponent:@"ufc3-game"];
   [NSFileManager.defaultManager createDirectoryAtPath:game withIntermediateDirectories:YES attributes:nil error:nil];
   [NSData.data writeToFile:[game stringByAppendingPathComponent:@"default.xex"] atomically:YES];
   if ([page isEqualToString:@"sharp"]) {

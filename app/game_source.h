@@ -110,7 +110,7 @@ inline GameState CheckDiscImage(const std::string& path) {
   return has_program ? GameState::kReady : GameState::kNotADisc;
 }
 
-// Rom.img comes first, then any other .img or .iso, then the folder rottr-game. An image that
+// Rom.img comes first, then any other .img or .iso, then the folder ufc3-game. An image that
 // cannot be used is only reported when the folder is not there either.
 inline GameSource FindGame(const std::string& documents) {
   namespace fs = std::filesystem;
@@ -137,7 +137,7 @@ inline GameSource FindGame(const std::string& documents) {
       bad = {path, state, true};
     }
   }
-  const std::string folder = documents + "/rottr-game";
+  const std::string folder = documents + "/ufc3-game";
   if (fs::exists(folder + "/default.xex", error)) {
     return {folder, GameState::kReady, false};
   }

@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleDisplayName</key><string>Rise</string>
-  <key>CFBundleName</key><string>Rise</string>
+  <key>CFBundleDisplayName</key><string>UFC 3</string>
+  <key>CFBundleName</key><string>UFC 3</string>
   <key>CFBundleExecutable</key><string>${MACOSX_BUNDLE_EXECUTABLE_NAME}</string>
   <key>CFBundleIdentifier</key><string>${MACOSX_BUNDLE_GUI_IDENTIFIER}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
@@ -19,7 +19,16 @@
   <key>MinimumOSVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
   <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
-  <key>NSMotionUsageDescription</key><string>เอียงเครื่องเพื่อเล็งในเกม</string>
+  <key>CFBundleIcons</key>
+  <dict>
+    <key>CFBundlePrimaryIcon</key>
+    <dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array></dict>
+  </dict>
+  <key>CFBundleIcons~ipad</key>
+  <dict>
+    <key>CFBundlePrimaryIcon</key>
+    <dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string></array></dict>
+  </dict>
   <key>UIFileSharingEnabled</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
   <key>UIRequiresFullScreen</key><true/>

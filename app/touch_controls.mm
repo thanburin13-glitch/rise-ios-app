@@ -1,6 +1,5 @@
 #import "touch_controls.h"
 
-#import <CoreMotion/CoreMotion.h>
 #import <GameController/GameController.h>
 
 #import "phone_rumble.h"
@@ -24,26 +23,45 @@ struct Control {
   CGFloat x, y, size;
 };
 
+// The strikes are large and wide apart. The right stick grapples, so it is as large as the left one,
+// and its push (submissions) and that of the left one (standing up) can be reached.
 constexpr Control kControls[] = {
-    {"", Kind::kStick, SDL_GAMEPAD_AXIS_LEFTX, 84, -84, 128},
-    {"", Kind::kStick, SDL_GAMEPAD_AXIS_RIGHTX, -190, -84, 116},
-    {"A", Kind::kButton, SDL_GAMEPAD_BUTTON_SOUTH, -76, -118, 50},
-    {"B", Kind::kButton, SDL_GAMEPAD_BUTTON_EAST, -30, -162, 50},
-    {"X", Kind::kButton, SDL_GAMEPAD_BUTTON_WEST, -122, -162, 50},
-    {"Y", Kind::kButton, SDL_GAMEPAD_BUTTON_NORTH, -76, -206, 50},
-    {"▲", Kind::kButton, SDL_GAMEPAD_BUTTON_DPAD_UP, 76, -240, 40},
-    {"▼", Kind::kButton, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 76, -184, 40},
-    {"◀", Kind::kButton, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 32, -212, 40},
-    {"▶", Kind::kButton, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 120, -212, 40},
-    {"LT", Kind::kTrigger, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 36, 40, 52},
-    {"LB", Kind::kButton, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 100, 40, 48},
-    {"RT", Kind::kTrigger, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -36, 40, 52},
-    {"RB", Kind::kButton, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, -100, 40, 48},
-    {"L3", Kind::kButton, SDL_GAMEPAD_BUTTON_LEFT_STICK, 180, -36, 38},
-    {"R3", Kind::kButton, SDL_GAMEPAD_BUTTON_RIGHT_STICK, -280, -36, 38},
-    {"View", Kind::kButton, SDL_GAMEPAD_BUTTON_BACK, 164, 40, 40},
-    {"Menu", Kind::kButton, SDL_GAMEPAD_BUTTON_START, -164, 40, 40},
+    {"", Kind::kStick, SDL_GAMEPAD_AXIS_LEFTX, 90, -84, 134},
+    {"", Kind::kStick, SDL_GAMEPAD_AXIS_RIGHTX, -262, -76, 124},
+    {"A", Kind::kButton, SDL_GAMEPAD_BUTTON_SOUTH, -92, -48, 62},
+    {"B", Kind::kButton, SDL_GAMEPAD_BUTTON_EAST, -34, -104, 62},
+    {"X", Kind::kButton, SDL_GAMEPAD_BUTTON_WEST, -150, -104, 62},
+    {"Y", Kind::kButton, SDL_GAMEPAD_BUTTON_NORTH, -92, -160, 62},
+    {"▲", Kind::kButton, SDL_GAMEPAD_BUTTON_DPAD_UP, 72, -236, 38},
+    {"▼", Kind::kButton, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 72, -178, 38},
+    {"◀", Kind::kButton, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 28, -207, 38},
+    {"▶", Kind::kButton, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 116, -207, 38},
+    {"LT", Kind::kTrigger, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 38, 42, 60},
+    {"LB", Kind::kButton, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 108, 42, 56},
+    {"RT", Kind::kTrigger, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -38, 42, 60},
+    {"RB", Kind::kButton, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, -108, 42, 56},
+    {"L3", Kind::kButton, SDL_GAMEPAD_BUTTON_LEFT_STICK, 190, -34, 46},
+    {"R3", Kind::kButton, SDL_GAMEPAD_BUTTON_RIGHT_STICK, -356, -34, 46},
+    {"View", Kind::kButton, SDL_GAMEPAD_BUTTON_BACK, 172, 40, 40},
+    {"Menu", Kind::kButton, SDL_GAMEPAD_BUTTON_START, -172, 40, 40},
 };
+
+// The colors of the controller, as the game shows them in its hints.
+UIColor* LabelColor(const Control& control) {
+  if (control.kind == Kind::kButton) {
+    switch (control.code) {
+      case SDL_GAMEPAD_BUTTON_SOUTH:
+        return [UIColor colorWithRed:0.55 green:0.9 blue:0.45 alpha:1];
+      case SDL_GAMEPAD_BUTTON_EAST:
+        return [UIColor colorWithRed:1 green:0.5 blue:0.45 alpha:1];
+      case SDL_GAMEPAD_BUTTON_WEST:
+        return [UIColor colorWithRed:0.5 green:0.75 blue:1 alpha:1];
+      case SDL_GAMEPAD_BUTTON_NORTH:
+        return [UIColor colorWithRed:1 green:0.85 blue:0.4 alpha:1];
+    }
+  }
+  return [UIColor colorWithWhite:1 alpha:0.8];
+}
 
 // The game doesn't see the middle of a stick, so small movements start behind it.
 constexpr CGFloat kStickMiddle = 0.2;
@@ -74,8 +92,6 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
 @property(nonatomic, readonly) const Control* control;
 // Called with the pressed state as x for a button or a trigger, and the direction for a stick.
 @property(nonatomic, copy) void (^changed)(const Control* control, CGPoint value);
-// Called when the finger goes well beyond the edge of a stick, and when it comes back.
-@property(nonatomic, copy) void (^pushed)(BOOL beyond);
 // Shown as pressed although no finger is on it.
 @property(nonatomic) BOOL held;
 // The finger moves the control itself.
@@ -88,7 +104,6 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
 
 @implementation PadControl {
   UIView* _knob;
-  BOOL _beyond;
   CGPoint _grip;
 }
 
@@ -111,7 +126,7 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
       UILabel* label = [[UILabel alloc] initWithFrame:self.bounds];
       label.text = @(control->label);
       label.textAlignment = NSTextAlignmentCenter;
-      label.textColor = [UIColor colorWithWhite:1 alpha:0.8];
+      label.textColor = LabelColor(*control);
       label.font = [UIFont boldSystemFontOfSize:control->size * 0.3];
       [self addSubview:label];
     }
@@ -147,17 +162,7 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
       (moving ? AccentColor() : [UIColor colorWithWhite:1 alpha:0.3]).CGColor;
 }
 
-- (void)setBeyond:(BOOL)beyond {
-  if (_beyond != beyond) {
-    _beyond = beyond;
-    if (self.pushed) {
-      self.pushed(beyond);
-    }
-  }
-}
-
 - (void)releaseAll {
-  [self setBeyond:NO];
   [self send:CGPointZero];
 }
 
@@ -171,7 +176,6 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
   CGFloat x = (at.x - half) / (half * 0.8);
   CGFloat y = (at.y - half) / (half * 0.8);
   const CGFloat length = std::hypot(x, y);
-  [self setBeyond:length > (_beyond ? 1.5 : 1.75)];
   if (length > 1) {
     x /= length;
     y /= length;
@@ -220,23 +224,17 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
   // The player's choices.
   int _show;
   BOOL _floating;
-  BOOL _sprint;
   BOOL _toggle_aim;
   BOOL _swipes;
-  CGPoint _invert;
   CGFloat _look_speed;
   CGFloat _swipe_speed;
-  int _gyro;
-  CGFloat _gyro_speed;
   UIImpactFeedbackGenerator* _tap;
   PhoneRumble* _rumble;
 
-  // What turns the camera: the stick, a finger on the screen and the phone itself.
+  // What moves the right stick: the stick and a finger on the screen.
   CGPoint _stick_look;
   CGPoint _swipe_look;
-  CGPoint _gyro_look;
   BOOL _aiming;
-  CMMotionManager* _motion;
   UITouch* _swipe;
   CGPoint _swiped;
   CGPoint _last_swiped;
@@ -262,11 +260,6 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
       view.moved = ^(PadControl* moved) {
         [weakSelf keepPlace:moved];
       };
-      if (control.code == SDL_GAMEPAD_AXIS_LEFTX && control.kind == Kind::kStick) {
-        view.pushed = ^(BOOL beyond) {
-          [weakSelf push:beyond];
-        };
-      }
       [_controls addObject:view];
       [self addSubview:view];
     }
@@ -327,12 +320,9 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
     view.transform = CGAffineTransformMakeScale(size, size);
   }
   _floating = Setting(@"floating_stick") != 0;
-  _sprint = Setting(@"push_sprint") != 0;
   _swipes = Setting(@"swipe_look") != 0;
-  _invert = CGPointMake(Setting(@"invert_x") != 0 ? -1 : 1, Setting(@"invert_y") != 0 ? -1 : 1);
   _look_speed = Setting(@"look_speed");
   _swipe_speed = Setting(@"swipe_speed");
-  _gyro_speed = Setting(@"gyro_speed");
   if (const BOOL toggle = Setting(@"toggle_aim") != 0; toggle != _toggle_aim) {
     _toggle_aim = toggle;
     [self aim:NO];
@@ -351,7 +341,6 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
   }
   phone_rumble = _rumble;
   [self showOrHide];
-  [self setGyro:_show ? static_cast<int>(Setting(@"gyro")) : 0];
 }
 
 // By itself, the buttons go when a real controller is there.
@@ -377,13 +366,7 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
   return _controls.count && !_controls[0].hidden;
 }
 
-- (void)push:(BOOL)beyond {
-  if (_joystick && (_sprint || !beyond)) {
-    SDL_SetJoystickVirtualButton(_joystick, SDL_GAMEPAD_BUTTON_LEFT_STICK, beyond);
-  }
-}
-
-// ---- Turning the camera ----
+// ---- The right stick ----
 
 - (void)sendLook {
   if (!_joystick) {
@@ -392,53 +375,10 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
   const auto axis = [](CGFloat position) {
     return static_cast<Sint16>(std::clamp<CGFloat>(position, -1, 1) * SDL_JOYSTICK_AXIS_MAX);
   };
-  const CGFloat x = _stick_look.x * _look_speed + _swipe_look.x + _gyro_look.x;
-  const CGFloat y = _stick_look.y * _look_speed + _swipe_look.y + _gyro_look.y;
-  SDL_SetJoystickVirtualAxis(_joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis(x * _invert.x));
-  SDL_SetJoystickVirtualAxis(_joystick, SDL_GAMEPAD_AXIS_RIGHTY, axis(y * _invert.y));
-}
-
-- (void)setGyro:(int)gyro {
-  _gyro = gyro;
-  if (!gyro) {
-    [_motion stopDeviceMotionUpdates];
-    _motion = nil;
-    _gyro_look = CGPointZero;
-    [self sendLook];
-    return;
-  }
-  if (_motion) {
-    return;
-  }
-  _motion = [CMMotionManager new];
-  _motion.deviceMotionUpdateInterval = 1.0 / 60;
-  __weak TouchControls* weakSelf = self;
-  [_motion startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue
-                               withHandler:^(CMDeviceMotion* motion, NSError*) {
-                                 if (motion) {
-                                   [weakSelf turnBy:motion.rotationRate];
-                                 }
-                               }];
-}
-
-- (void)turnBy:(CMRotationRate)rate {
-  CGPoint look = CGPointZero;
-  if (_motion && !_layout_bar && (_gyro == 2 || _aiming)) {
-    // The phone's x axis points up when the home side is on the right, and its y axis to the left.
-    const CGFloat side =
-        self.window.windowScene.interfaceOrientation == UIInterfaceOrientationLandscapeRight ? 1 : -1;
-    const CGFloat right = -rate.x * side;
-    const CGFloat up = -rate.y * side;
-    // A hand at rest trembles a little.
-    if (std::hypot(right, up) > 0.035) {
-      const CGFloat gain = 0.45 * _gyro_speed;
-      look = BeyondMiddle(right * gain, -up * gain);
-    }
-  }
-  if (!CGPointEqualToPoint(look, _gyro_look)) {
-    _gyro_look = look;
-    [self sendLook];
-  }
+  const CGFloat x = _stick_look.x * _look_speed + _swipe_look.x;
+  const CGFloat y = _stick_look.y * _look_speed + _swipe_look.y;
+  SDL_SetJoystickVirtualAxis(_joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis(x));
+  SDL_SetJoystickVirtualAxis(_joystick, SDL_GAMEPAD_AXIS_RIGHTY, axis(y));
 }
 
 - (void)swipeTick {
@@ -620,7 +560,6 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
 
 - (void)dealloc {
   [NSNotificationCenter.defaultCenter removeObserver:self];
-  [_motion stopDeviceMotionUpdates];
   if (_joystick) {
     SDL_CloseJoystick(_joystick);
   }
@@ -695,7 +634,7 @@ bool SDLCALL RumblePhone(void*, Uint16 low, Uint16 high) {
   _message.frame = CGRectInset(area, area.size.width * 0.26, area.size.height * 0.26);
 }
 
-// Touches outside a control go to the window below, unless they move the stick or the camera.
+// Touches outside a control go to the window below, unless they move a stick.
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
   UIView* view = [super hitTest:point withEvent:event];
   if (view != self || _layout_bar) {

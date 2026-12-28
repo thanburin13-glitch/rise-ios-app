@@ -83,8 +83,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           app=$(find build -name rise.app -maxdepth 3 | head -1)
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest rise-test.ipa --target "$GITHUB_SHA" --title "iPhone app without a game" \
+          gh release delete ufc3-app --yes --cleanup-tag || true
+          gh release create ufc3-app rise-test.ipa --prerelease --latest=false --target "$GITHUB_SHA" --title "iPhone app without a game (ufc3 branch)" \
             --notes "ReXGlue 0.16.0 for iOS with the host app. No game code and no game files."
 
       - uses: actions/upload-artifact@v4

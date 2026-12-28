@@ -30,24 +30,15 @@ struct Row {
   bool in_game_only = false;
 };
 
-bool ScenesAreReduced() { return Setting(@"scene_height") < 720; }
 bool PictureIsLarger() { return Setting(@"output_height") != 720; }
 bool HasControls() { return Setting(@"show_controls") != 0; }
 bool HasSwipe() { return HasControls() && Setting(@"swipe_look") != 0; }
-bool HasGyro() { return HasControls() && Setting(@"gyro") != 0; }
 
 const Row kRows[] = {
     {Kind::kPage, nil, @"ภาพ", nil, .metal_only = true},
     {Kind::kChoice, @"frame_limit", @"เฟรมเรต",
-     @"60 ลื่นกว่าแต่ร้อนเร็ว ถ้าเครื่องไม่ไหวจะกลับไป 30 เองชั่วคราว ส่วน 24 กับ 20 ประหยัดแบต", 0,
-     .metal_only = true, .options = {{@"20", 20}, {@"24", 24}, {@"30", 0}, {@"60", 60}}},
-    {Kind::kChoice, @"scene_height", @"ความละเอียดฉาก",
-     @"มีผลกับความลื่นมากที่สุด ยิ่งต่ำยิ่งลื่นและเย็น แต่ฉากเบลอขึ้น เมนูกับตัวหนังสือคมเท่าเดิม", 576,
-     .restart = true, .metal_only = true,
-     .options = {{@"448p", 448}, {@"512p", 512}, {@"576p", 576}, {@"640p", 640}, {@"720p", 720}}},
-    {Kind::kSwitch, @"auto_scene", @"ลดความละเอียดเองตอนร้อน",
-     @"เมื่อเฟรมตกเพราะเครื่องร้อน ฉากจะเบลอลงเล็กน้อยเพื่อให้ลื่น แล้วกลับมาคมเองเมื่อเย็น", 1,
-     .metal_only = true, .works = ScenesAreReduced},
+     @"60 คือแบบของเกม ถ้าเครื่องร้อนจนเกมเดินช้าให้ใช้ 30 ความเร็วในไฟต์เท่าเดิมและเย็นกว่า", 60,
+     .restart = true, .metal_only = true, .options = {{@"30", 0}, {@"60", 60}}},
     {Kind::kChoice, @"output_height", @"ความละเอียดบนจอ",
      @"เกมวาดที่ 720p แล้วขยายเป็นขนาดนี้ก่อนขึ้นจอ สูงขึ้นขอบเนียนกว่า แต่ใช้แรงเพิ่ม", 720,
      .metal_only = true,
@@ -56,11 +47,11 @@ const Row kRows[] = {
      @"Bicubic คมกว่าปกตินิดหน่อย MetalFX คมที่สุด เห็นผลเมื่อความละเอียดบนจอสูงกว่า 720p", 0,
      .metal_only = true, .options = {{@"ปกติ", 0}, {@"Bicubic", 2}, {@"MetalFX", 3}},
      .works = PictureIsLarger},
-    {Kind::kSlider, @"sharpness", @"ความคม", @"เน้นขอบและรายละเอียด ช่วยได้มากเมื่อฉากต่ำกว่า 720p", 0,
+    {Kind::kSlider, @"sharpness", @"ความคม", @"เน้นขอบและรายละเอียด เห็นผลเมื่อความละเอียดบนจอสูงกว่า 720p", 0,
      .metal_only = true},
     {Kind::kChoice, @"antialiasing", @"ลดรอยหยัก", @"ขอบวัตถุเรียบขึ้น แต่ภาพนุ่มลงเล็กน้อย", 0,
      .metal_only = true, .options = {{@"ปิด", 0}, {@"FXAA", 1}, {@"FXAA สูง", 2}}},
-    {Kind::kChoice, @"anisotropic", @"พื้นผิวคมชัด", @"พื้นและกำแพงที่มองเฉียง ๆ จะไม่เบลอ 16x ชัดที่สุด", -1,
+    {Kind::kChoice, @"anisotropic", @"พื้นผิวคมชัด", @"พื้นเวทีที่มองเฉียง ๆ จะไม่เบลอ 16x ชัดที่สุด", -1,
      .metal_only = true,
      .options = {{@"ตามเกม", -1}, {@"ปิด", 0}, {@"4x", 3}, {@"8x", 4}, {@"16x", 5}}},
     {Kind::kChoice, @"picture_size", @"ขนาดภาพบนจอ", @"ย่อภาพเกมให้เล็กลง เหลือขอบดำไว้วางนิ้ว ปุ่มอยู่ที่เดิม", 1,
@@ -75,7 +66,7 @@ const Row kRows[] = {
      .options = {{@"ปิด", 0}, {@"ภาพยนตร์", 1}, {@"ขาวดำ", 2}, {@"ซีเปีย", 3}}},
     {Kind::kSlider, @"brightness", @"ความสว่าง", @"ทำให้ทั้งภาพสว่างหรือมืดลง", 0, -0.2f, 0.2f,
      .metal_only = true},
-    {Kind::kSlider, @"gamma", @"เปิดส่วนมืด", @"เพิ่มเพื่อให้เห็นในถ้ำและที่มืดชัดขึ้น โดยส่วนสว่างไม่จ้า", 1, 0.6f, 1.6f,
+    {Kind::kSlider, @"gamma", @"เปิดส่วนมืด", @"เพิ่มเพื่อให้เห็นส่วนที่มืดชัดขึ้น โดยส่วนสว่างไม่จ้า", 1, 0.6f, 1.6f,
      .metal_only = true},
     {Kind::kSlider, @"contrast", @"คอนทราสต์", @"ความต่างของส่วนมืดกับส่วนสว่าง", 1, 0.7f, 1.4f,
      .metal_only = true},
@@ -86,7 +77,7 @@ const Row kRows[] = {
     {Kind::kSlider, @"vignette", @"ขอบมืด", @"ขอบจอค่อย ๆ มืดลง ดึงสายตาไปกลางภาพ", 0, .metal_only = true},
     {Kind::kSlider, @"grain", @"เม็ดฟิล์ม", @"จุดละเอียดแบบฟิล์มหนัง ช่วยกลบภาพเบลอได้บ้าง", 0,
      .metal_only = true},
-    {Kind::kSwitch, @"dither", @"ลดแถบสี", @"ท้องฟ้าและหมอกไล่สีเนียนขึ้น ไม่เป็นแถบ", 0, .metal_only = true},
+    {Kind::kSwitch, @"dither", @"ลดแถบสี", @"แสงไฟและเงาไล่สีเนียนขึ้น ไม่เป็นแถบ", 0, .metal_only = true},
     {Kind::kAction, @"colors", @"คืนสีเดิม", @"คืนทุกอย่างในหน้านี้เป็นแบบที่เกมทำมา", .metal_only = true,
      .options = {{@"คืนค่า", 0}}},
 
@@ -99,30 +90,21 @@ const Row kRows[] = {
      .options = {{@"จัดปุ่ม", 0}}, .works = HasControls, .in_game_only = true},
     {Kind::kSwitch, @"floating_stick", @"จอยซ้ายลอย", @"แตะตรงไหนของจอซ้ายก็ได้ จอยจะมาอยู่ใต้นิ้ว", 0,
      .works = HasControls},
-    {Kind::kSwitch, @"push_sprint", @"ดันสุดเพื่อวิ่งเร็ว", @"ลากจอยซ้ายเลยขอบวงออกไป เท่ากับกด L3", 0,
-     .works = HasControls},
-    {Kind::kSwitch, @"toggle_aim", @"แตะ LT ค้างไว้เอง", @"แตะครั้งแรกเล็ง แตะอีกครั้งเลิกเล็ง ไม่ต้องกดค้าง", 0,
+    {Kind::kSwitch, @"toggle_aim", @"แตะ LT ค้างไว้เอง", @"แตะครั้งแรกเท่ากับกดค้าง แตะอีกครั้งปล่อย", 0,
      .works = HasControls},
     {Kind::kSwitch, @"tap_haptics", @"สั่นเบา ๆ เมื่อกดปุ่ม", @"ให้รู้ว่ากดโดนโดยไม่ต้องมอง", 0,
      .works = HasControls},
 
-    {Kind::kPage, nil, @"กล้องและจอย", nil},
-    {Kind::kSwitch, @"swipe_look", @"ลากจอเพื่อหันกล้อง", @"ลากนิ้วบนที่ว่างด้านขวาของจอแทนจอยขวา", 0,
+    {Kind::kPage, nil, @"จอยและการสั่น", nil},
+    {Kind::kSwitch, @"swipe_look", @"ลากจอแทนจอยขวา", @"ลากนิ้วบนที่ว่างด้านขวาของจอ ระวังโดนตอนกดปุ่มพลาด", 0,
      .works = HasControls},
     {Kind::kSlider, @"swipe_speed", @"ความไวตอนลาก", nil, 1, 0.3f, 3, .works = HasSwipe},
-    {Kind::kSlider, @"look_speed", @"ความไวจอยขวาบนจอ", @"ลดลงถ้ากล้องหันเร็วจนเล็งยาก", 1, 0.3f, 1.5f,
+    {Kind::kSlider, @"look_speed", @"ความไวจอยขวาบนจอ", @"ลดลงถ้าดันนิดเดียวแล้วสุดทาง เวลาหมุนจอยให้คงไว้ 100%", 1, 0.3f, 1.5f,
      .works = HasControls},
-    {Kind::kChoice, @"gyro", @"เอียงเครื่องเพื่อเล็ง",
-     @"หมุนเครื่องเล็กน้อยเพื่อเล็งละเอียด ตอนเล็งคือขณะกด LT บนจอ", 0,
-     .options = {{@"ปิด", 0}, {@"ตอนเล็ง", 1}, {@"ตลอด", 2}}, .works = HasControls},
-    {Kind::kSlider, @"gyro_speed", @"ความไวตอนเอียง", nil, 1, 0.3f, 3, .works = HasGyro},
-    {Kind::kSwitch, @"invert_y", @"กลับแกนตั้ง", @"ดันขึ้นมองลง เฉพาะปุ่มบนจอ จอยจริงตั้งในเมนูของเกม", 0,
-     .works = HasControls},
-    {Kind::kSwitch, @"invert_x", @"กลับแกนนอน", @"ดันซ้ายหันขวา เฉพาะปุ่มบนจอ", 0, .works = HasControls},
-    {Kind::kChoice, @"vibration", @"การสั่นของเกม", @"เกมสั่นตอนยิง ตก หรือโดนโจมตี", 2,
+    {Kind::kChoice, @"vibration", @"การสั่นของเกม", @"เกมสั่นตอนต่อย เตะ หรือโดนโจมตี", 2,
      .options = {{@"ปิด", 0}, {@"จอยจริง", 1}, {@"จอยและ iPhone", 2}}},
     {Kind::kSlider, @"left_deadzone", @"ระยะเผื่อจอยซ้าย", @"เพิ่มเมื่อจอยเก่าทำให้ตัวละครเดินเอง", 0, 0, 0.4f},
-    {Kind::kSlider, @"right_deadzone", @"ระยะเผื่อจอยขวา", @"เพิ่มเมื่อจอยเก่าทำให้กล้องไหลเอง", 0, 0, 0.4f},
+    {Kind::kSlider, @"right_deadzone", @"ระยะเผื่อจอยขวา", @"เพิ่มเมื่อจอยเก่าขยับเองทั้งที่ไม่ได้แตะ", 0, 0, 0.4f},
 
     {Kind::kPage, nil, @"เสียง", nil},
     {Kind::kSlider, @"volume", @"ระดับเสียง", @"เกิน 100% ดังกว่าที่เกมทำมา เสียงดังมากอาจแตก", 1, 0, 2},
@@ -151,7 +133,7 @@ const Row kRows[] = {
                  {@"繁體中文", 8}}},
     {Kind::kChoice, @"status_line", @"ข้อมูลบนจอ", @"ทั่วไปมี FPS แบต และความร้อน ละเอียดมี GPU กับหน่วยความจำด้วย", 2,
      .options = {{@"ปิด", 0}, {@"FPS", 1}, {@"ทั่วไป", 2}, {@"ละเอียด", 3}}},
-    {Kind::kSwitch, @"keep_awake", @"จอไม่ดับเอง", @"สำหรับตอนเล่นด้วยจอยหรือดูคัตซีนโดยไม่แตะจอ", 1},
+    {Kind::kSwitch, @"keep_awake", @"จอไม่ดับเอง", @"สำหรับตอนเล่นด้วยจอยหรือดูรีเพลย์โดยไม่แตะจอ", 1},
     {Kind::kSwitch, @"show_launcher", @"แสดงหน้านี้ก่อนเข้าเกม", @"ปิดแล้วเข้าเกมทันที เปิดกลับได้จากเฟืองในเกม", 1},
     {Kind::kAction, @"backup", @"สำรองเซฟ", @"รวมเซฟเป็นไฟล์ zip ไว้เก็บใน Files หรือส่งออก ควรทำก่อนลงแอปใหม่",
      .options = {{@"สำรอง", 0}}},
@@ -181,13 +163,12 @@ NSString* const kColorKeys[] = {@"filter",   @"brightness", @"gamma", @"contrast
 
 struct Preset {
   NSString* name;
-  float frame_limit, scene_height, output_height, scaler, sharpness, antialiasing, anisotropic;
+  float frame_limit, output_height, scaler, sharpness, antialiasing, anisotropic;
 };
 const Preset kPresets[] = {
-    {@"ประหยัดแบต", 24, 512, 720, 0, 0, 0, 0},
-    {@"ลื่น 30", 0, 576, 720, 0, 0, 0, -1},
-    {@"ลื่น 60", 60, 512, 720, 0, 0.4f, 0, -1},
-    {@"คมชัด", 0, 720, 1080, 3, 0.3f, 1, 5},
+    {@"เย็น 30", 0, 720, 0, 0, 0, -1},
+    {@"ลื่น 60", 60, 720, 0, 0, 0, -1},
+    {@"คมชัด 30", 0, 1080, 3, 0.3f, 1, 5},
 };
 
 void Save(NSString* key, float value) {
@@ -235,7 +216,6 @@ NSArray<NSString*>* PresetNames() {
 void ApplyPreset(NSInteger index) {
   const Preset& preset = kPresets[index];
   Save(@"frame_limit", preset.frame_limit);
-  Save(@"scene_height", preset.scene_height);
   Save(@"output_height", preset.output_height);
   Save(@"scaler", preset.scaler);
   Save(@"sharpness", preset.sharpness);
@@ -247,7 +227,6 @@ NSInteger CurrentPreset() {
   for (size_t i = 0; i < std::size(kPresets); ++i) {
     const Preset& preset = kPresets[i];
     if (Setting(@"frame_limit") == preset.frame_limit &&
-        Setting(@"scene_height") == preset.scene_height &&
         Setting(@"output_height") == preset.output_height && Setting(@"scaler") == preset.scaler &&
         Setting(@"sharpness") == preset.sharpness &&
         Setting(@"antialiasing") == preset.antialiasing &&
@@ -311,7 +290,7 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
   NSFileManager* files = NSFileManager.defaultManager;
   NSURL* user = [NSURL fileURLWithPath:[documents stringByAppendingPathComponent:@"user"]];
   NSURL* temporary = [NSURL fileURLWithPath:NSTemporaryDirectory()];
-  NSURL* folder = [temporary URLByAppendingPathComponent:@"rise-save"];
+  NSURL* folder = [temporary URLByAppendingPathComponent:@"ufc3-save"];
   [files removeItemAtURL:folder error:nil];
   [files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
   BOOL any = NO;
@@ -345,7 +324,7 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
                         format.dateFormat = @"yyyy-MM-dd-HHmm";
                         NSURL* kept = [temporary
                             URLByAppendingPathComponent:
-                                [NSString stringWithFormat:@"rise-save-%@.zip",
+                                [NSString stringWithFormat:@"ufc3-save-%@.zip",
                                                            [format stringFromDate:NSDate.date]]];
                         [files removeItemAtURL:kept error:nil];
                         if ([files moveItemAtURL:made toURL:kept error:nil] ||
@@ -528,7 +507,7 @@ BOOL ShareSaves(NSString* documents, UIView* from) {
   switch (row.kind) {
     case Kind::kSwitch: {
       UISwitch* toggle = [UISwitch new];
-      toggle.onTintColor = [UIColor colorWithRed:0.24 green:0.62 blue:0.83 alpha:1];
+      toggle.onTintColor = [UIColor colorWithRed:0.85 green:0.22 blue:0.18 alpha:1];
       // The track of one that is off can't be seen on the dark otherwise.
       toggle.backgroundColor = [UIColor colorWithWhite:1 alpha:0.16];
       toggle.layer.cornerRadius = toggle.intrinsicContentSize.height / 2;

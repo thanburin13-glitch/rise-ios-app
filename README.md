@@ -7,3 +7,7 @@ Builds the [ReXGlue](https://github.com/rexglue/rexglue-sdk) 0.16.0 runtime libr
 ## App
 
 `app/` is the iPhone host. The workflow builds it with a stub in place of the game, to test signing, start-up, Vulkan and the touch controls.
+
+## The ufc3 branch
+
+This branch has the same host app with the texts, colors, icon and touch layout for a private port of a fighting game. It has no game code and no game files, and it is not made or endorsed by the game's makers. Its builds go to the releases `ufc3-app` and `ufc3-pages` and leave the others alone.
