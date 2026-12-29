@@ -29,6 +29,9 @@
 
 rex::kernel::RecompiledModule& GetRecompiledModule();
 
+// Set when the game library is loaded: tells whether the app's mark is untouched.
+bool (*g_integrity)() = nullptr;
+
 #if defined(RISE_STUB)
 // The game library of a private copy of the app, or null.
 static rex::kernel::RecompiledModule* LoadGameLibrary() {
@@ -73,9 +76,6 @@ struct MetalDriver {
   void (*set_finish)(const float*, int) = nullptr;
 };
 MetalDriver g_metal;
-
-// Set when the game library is loaded: tells whether the app's mark is untouched.
-bool (*g_integrity)() = nullptr;
 
 bool HasMetalDriver() {
   if (@available(iOS 26.0, *)) {
