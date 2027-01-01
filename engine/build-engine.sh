@@ -15,7 +15,7 @@ if [ ! -d "$src" ]; then
 fi
 xcodebuild -version; cmake --version | head -1
 cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DVITA3K_GAMES_ONLY=ON -DVITA3K_DYNARMIC=OFF -DUSE_DISCORD_RICH_PRESENCE=OFF -DUSE_LTO=NEVER
 # -k 0: go on after an error, so that one run shows all of them
 cmake --build "$build" --target ss-delta -- -k 0 2>&1 | tee "$work/build.log"
