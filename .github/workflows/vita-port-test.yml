@@ -1,0 +1,19 @@
+name: Vita port test IPA
+on:
+  push:
+    branches: [vita-port]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash build-test.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VitaTest-ipa
+          path: out/*.ipa
+          if-no-files-found: error
