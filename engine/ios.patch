@@ -1336,6 +1336,56 @@ index 396840e..a9a6d44 100644
 +	# Phantasy Star Nova (PCSG00351)
 +	add_game(re-nova games/re-nova/main.cpp)
 +endif()
+diff --git a/vita3k/audio/CMakeLists.txt b/vita3k/audio/CMakeLists.txt
+index 6177066..bd2fea8 100644
+--- a/vita3k/audio/CMakeLists.txt
++++ b/vita3k/audio/CMakeLists.txt
+@@ -2,8 +2,12 @@ add_library(
+     audio
+     STATIC
+     src/audio.cpp
+-    src/impl/sdl_audio.cpp
+-    src/impl/cubeb_audio.cpp)
++    src/impl/sdl_audio.cpp)
+ 
+ target_include_directories(audio PUBLIC include)
+-target_link_libraries(audio PRIVATE rtc util cubeb SDL3::SDL3)
++target_link_libraries(audio PRIVATE rtc util SDL3::SDL3)
++# cubeb's iOS code no longer compiles: SDL plays the sound there
++if(NOT IOS)
++    target_sources(audio PRIVATE src/impl/cubeb_audio.cpp)
++    target_link_libraries(audio PRIVATE cubeb)
++endif()
+diff --git a/vita3k/audio/src/audio.cpp b/vita3k/audio/src/audio.cpp
+index 1ecb529..41c26db 100644
+--- a/vita3k/audio/src/audio.cpp
++++ b/vita3k/audio/src/audio.cpp
+@@ -17,7 +17,13 @@
+ 
+ #include <audio/state.h>
+ 
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
++#define HAS_CUBEB
+ #include <audio/impl/cubeb_audio.h>
++#endif
+ #include <audio/impl/sdl_audio.h>
+ 
+ #include <rtc/rtc.h>
+@@ -131,7 +137,11 @@ void AudioState::set_backend(const std::string &adapter_name) {
+     if (adapter_name == "SDL") {
+         adapter = std::make_unique<SDLAudioAdapter>(*this);
+     } else if (adapter_name == "Cubeb") {
++#ifdef HAS_CUBEB
+         adapter = std::make_unique<CubebAudioAdapter>(*this);
++#else
++        adapter = std::make_unique<SDLAudioAdapter>(*this);
++#endif
+     } else {
+         LOG_ERROR("Unknown audio adapter {}", adapter_name);
+         return;
 diff --git a/vita3k/game-frontend/frontend.cpp b/vita3k/game-frontend/frontend.cpp
 index cb54194..e762214 100644
 --- a/vita3k/game-frontend/frontend.cpp
@@ -1428,7 +1478,7 @@ index 9ea18ba..24f32a2 100644
      return (info.protection & (write ? VM_PROT_WRITE : VM_PROT_READ)) != 0;
  #else
 diff --git a/vita3k/modules/SceNet/macos_net_helper.cpp b/vita3k/modules/SceNet/macos_net_helper.cpp
-index 8d7e3b7..2b4d867 100644
+index 8d7e3b7..7f4c57f 100644
 --- a/vita3k/modules/SceNet/macos_net_helper.cpp
 +++ b/vita3k/modules/SceNet/macos_net_helper.cpp
 @@ -17,7 +17,10 @@
@@ -1442,7 +1492,7 @@ index 8d7e3b7..2b4d867 100644
  #include <cstring>
  #include <ifaddrs.h>
  #include <net/if.h>
-@@ -29,6 +32,13 @@ bool is_physical_interface(const char *name) {
+@@ -29,6 +32,12 @@ bool is_physical_interface(const char *name) {
  }
  
  // Get the primary network interface name using SystemConfiguration
@@ -1451,11 +1501,18 @@ index 8d7e3b7..2b4d867 100644
 +bool get_primary_interface_name(char *dest, size_t bufferSize) {
 +    return strlcpy(dest, "en0", bufferSize) < bufferSize;
 +}
-+#endif
 +#else
  bool get_primary_interface_name(char *dest, size_t bufferSize) {
      bool success = false;
      auto size = static_cast<CFIndex>(bufferSize);
+@@ -65,6 +74,7 @@ bool get_primary_interface_name(char *dest, size_t bufferSize) {
+     CFRelease(store);
+     return success;
+ }
++#endif
+ 
+ // Get MAC address from a physical interface
+ // If hint is a physical interface, use it; otherwise find first active en*
 diff --git a/vita3k/renderer/CMakeLists.txt b/vita3k/renderer/CMakeLists.txt
 index 0e40944..d368356 100644
 --- a/vita3k/renderer/CMakeLists.txt
