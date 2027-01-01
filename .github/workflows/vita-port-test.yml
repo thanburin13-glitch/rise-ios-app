@@ -2,6 +2,7 @@ name: Vita port test IPA
 on:
   push:
     branches: [vita-port]
+    paths: ['app/**', 'build-test.sh']
   workflow_dispatch:
 permissions:
   contents: read

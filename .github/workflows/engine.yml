@@ -1,0 +1,26 @@
+name: SS Delta engine for iOS
+on:
+  push:
+    branches: [vita-port]
+    paths: ['engine/**', '.github/workflows/engine.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash engine/build-engine.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSDelta-engine-ipa
+          path: out/SSDelta-engine.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: engine-build-log
+          path: engine/work/build.log
+          if-no-files-found: ignore
