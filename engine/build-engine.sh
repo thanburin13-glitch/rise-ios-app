@@ -4,6 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 COMMIT=0214fff79f9b8b6e5b45768e2e147558fa4bec27
 work="$here/work"; src="$work/vita3k"; build="$work/build"
+command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache
 command -v ninja >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install ninja
 mkdir -p "$work"
 if [ ! -d "$src" ]; then
@@ -12,6 +13,8 @@ if [ ! -d "$src" ]; then
   git -C "$src" checkout -q FETCH_HEAD
   git -C "$src" apply "$here/ios.patch"
   git -C "$src" submodule update -q --init --recursive --depth 1 --jobs 8
+  # iOS has no AudioUnit framework of its own: AudioToolbox holds it
+  sed -i '' 's/ "-framework AudioUnit"//' "$src/external/ffmpeg/CMakeLists.txt"
 fi
 xcodebuild -version; cmake --version | head -1
 cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
