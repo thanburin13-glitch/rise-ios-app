@@ -40,7 +40,7 @@
                                        bc ? @"yes" : @"no", gpu.rasterOrderGroupsSupported ? @"yes" : @"no"]];
   NSString* module = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"vt_module.dylib"];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    __block int failed = 0;
+    int failed = 0;
     run_tests(module.UTF8String, [&](const std::string& test, Result result, const std::string& detail) {
       if (result == Result::Fail) failed++;
       const char* mark = result == Result::Pass ? "PASS" : result == Result::Fail ? "FAIL" : "INFO";
