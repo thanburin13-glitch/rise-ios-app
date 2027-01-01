@@ -44,7 +44,7 @@ index 224a0c9..cf07e0b 100644
  if(WIN32)
  	add_compile_definitions("_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS" "_CRT_SECURE_NO_WARNINGS" "NOMINMAX")
 diff --git a/external/CMakeLists.txt b/external/CMakeLists.txt
-index 93d22e5..e5e4180 100644
+index 93d22e5..4332478 100644
 --- a/external/CMakeLists.txt
 +++ b/external/CMakeLists.txt
 @@ -267,7 +267,18 @@ target_include_directories(CLI11 INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/cli11")
@@ -110,6 +110,15 @@ index 93d22e5..e5e4180 100644
  			set(OPENSSL_INCLUDE_DIR "${OPENSSL_ROOT_DIR}/include" CACHE PATH "" FORCE)
  			set(OPENSSL_SSL_LIBRARY "${OPENSSL_ROOT_DIR}/libssl.a" CACHE FILEPATH "" FORCE)
  			set(OPENSSL_CRYPTO_LIBRARY "${OPENSSL_ROOT_DIR}/libcrypto.a" CACHE FILEPATH "" FORCE)
+@@ -544,7 +562,7 @@ endif()
+ # Use XDG desktop portals on Linux
+ set(NFD_PORTAL ON)
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT IOS)
+ 	# nativefiledialog-extended
+ 	add_subdirectory(nativefiledialog-extended)
+ 
 diff --git a/vita3k/CMakeLists.txt b/vita3k/CMakeLists.txt
 index 396840e..a9a6d44 100644
 --- a/vita3k/CMakeLists.txt
@@ -1418,6 +1427,35 @@ index 9ea18ba..24f32a2 100644
          return false;
      return (info.protection & (write ? VM_PROT_WRITE : VM_PROT_READ)) != 0;
  #else
+diff --git a/vita3k/modules/SceNet/macos_net_helper.cpp b/vita3k/modules/SceNet/macos_net_helper.cpp
+index 8d7e3b7..2b4d867 100644
+--- a/vita3k/modules/SceNet/macos_net_helper.cpp
++++ b/vita3k/modules/SceNet/macos_net_helper.cpp
+@@ -17,7 +17,10 @@
+ 
+ #include "macos_net_helper.h"
+ 
++#include <TargetConditionals.h>
++#if !TARGET_OS_IPHONE
+ #include <SystemConfiguration/SystemConfiguration.h>
++#endif
+ #include <cstring>
+ #include <ifaddrs.h>
+ #include <net/if.h>
+@@ -29,6 +32,13 @@ bool is_physical_interface(const char *name) {
+ }
+ 
+ // Get the primary network interface name using SystemConfiguration
++#if TARGET_OS_IPHONE
++// iOS has no dynamic store for apps: en0 is the Wi-Fi interface
++bool get_primary_interface_name(char *dest, size_t bufferSize) {
++    return strlcpy(dest, "en0", bufferSize) < bufferSize;
++}
++#endif
++#else
+ bool get_primary_interface_name(char *dest, size_t bufferSize) {
+     bool success = false;
+     auto size = static_cast<CFIndex>(bufferSize);
 diff --git a/vita3k/renderer/CMakeLists.txt b/vita3k/renderer/CMakeLists.txt
 index 0e40944..d368356 100644
 --- a/vita3k/renderer/CMakeLists.txt
