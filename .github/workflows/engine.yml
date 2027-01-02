@@ -1,8 +1,8 @@
-name: SS Delta engine for iOS
+name: Engine for iOS
 on:
   push:
     branches: [vita-port]
-    paths: ['engine/**', '.github/workflows/engine.yml']
+    paths: ['engine/*.sh', 'engine/*.patch', 'engine/Info.plist', '.github/workflows/engine.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,12 +22,16 @@ jobs:
           path: ~/Library/Caches/ccache
           key: ccache-${{ github.run_id }}
           restore-keys: ccache-
-          save-always: true
       - run: bash engine/build-engine.sh
       - uses: actions/upload-artifact@v4
         with:
           name: SSDelta-engine-ipa
           path: out/SSDelta-engine.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OPBurningBlood-engine-ipa
+          path: out/OPBurningBlood-engine.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

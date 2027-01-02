@@ -1,0 +1,8 @@
+{
+  "_comment": "Read by vita-recomp-kit's tools (gameproject.py). First step: only the game's own code; the other modules it loads are added once a dump run has listed them.",
+  "id": "op-burning-blood",
+  "name": "One Piece Burning Blood",
+  "title_id": "PCSB00893",
+  "modules": {"eboot": "eboot"},
+  "dump_seconds": 60
+}
